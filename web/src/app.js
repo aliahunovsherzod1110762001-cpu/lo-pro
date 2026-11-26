@@ -11,12 +11,13 @@ const buildDocx = ({ html, text }) => docxFromHtml(html != null ? html : textToP
 import { cellCss, mergeMap, sheetHtml, sheetToWs as sheetToWsStyled, domTableToSheet, insertRow, deleteRow, insertCol, deleteCol, ptToPx } from './sheet.js';
 import { pdfToSheet } from './pdftable.js';
 import { readXlsxStyles } from './xlsxstyles.js';
+import * as library from './library.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.7';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -150,10 +151,17 @@ $('zipInput').addEventListener('change', async (e) => {
 
 async function openFile(file) {
   busy(true, 'Открываю файл…');
+  if (doc) savePos();
   const d = await loadDoc(file);
   if (d.type === 'xlsx') activeSheet = 0;
-  doc = d; busy(false); sel = { r: 0, c: 0 };
-  showViewer();
+  if (['epub', 'fb2'].includes(d.kind)) d.reflow = true; // книги — сразу в режиме чтения
+  const m = await library.remember(file, { type: d.type, kind: d.kind, title: d.meta?.title || '', author: d.meta?.author || '' });
+  if (m) { d.libId = m.id; d.savedPos = m.pos; d.bookmarks = m.bookmarks || []; }
+  d.ready = false; doc = d; busy(false); sel = { r: 0, c: 0 };
+  try {
+    await showViewer();
+    if (d.savedPos && doc === d && isReadable()) { restorePos(d.savedPos); updateProgress(); if ((d.savedPos.frac || 0) > 0.01) toast('Продолжаю с места, где вы остановились'); }
+  } finally { d.ready = true; }
 }
 // Читает файл в объект документа (без показа на экране)
 async function loadDoc(file) {
@@ -214,6 +222,11 @@ function sheetToRows(ws) {
 
 // ---------- экраны ----------
 function showHome() {
+  if (doc) savePos();
+  stopAuto(); stopTts(); document.body.classList.remove('immersive');
+  $('readbar').classList.add('hidden'); $('content').className = '';
+  document.documentElement.style.setProperty('--warm', 0); document.documentElement.style.setProperty('--dim', 0);
+  renderRecent();
   $('merge').classList.add('hidden'); $('about').classList.add('hidden'); $('aboutBtn').classList.remove('hidden');
   doc = null; editing = false; dirty = false; stack.length = 0;
   $('viewer').classList.add('hidden'); $('home').classList.remove('hidden');
@@ -249,7 +262,9 @@ $('aboutBtn').onclick = showAbout;
 $('backBtn').onclick = () => {
   if (!$('about').classList.contains('hidden') || !$('merge').classList.contains('hidden')) return showHome();
   if (dirty && !confirm('Есть несохранённые изменения. Выйти без сохранения?')) return;
-  if (stack.length) { doc = stack.pop(); showViewer(); } else showHome();
+  if (document.body.classList.contains('immersive')) return document.body.classList.remove('immersive');
+  if (doc) { savePos(); stopAuto(); stopTts(); }
+  if (stack.length) { doc = stack.pop(); showViewer().then(() => { if (doc?.savedPos && isReadable()) restorePos(doc.savedPos); }); } else showHome();
 };
 function showViewer() {
   $('merge').classList.add('hidden'); $('about').classList.add('hidden'); $('aboutBtn').classList.add('hidden');
@@ -262,22 +277,25 @@ function showViewer() {
   $('editBtn').classList.toggle('hidden', !canEdit);
   $('saveBtn').classList.toggle('hidden', doc.type === 'archive');
   $('convertBtn').textContent = doc.type === 'archive' ? '📦 Действия' : '🔄 Конвертировать';
-  render();
+  if ((doc.type === 'txt' || (doc.type === 'rich' && doc.reflow)) && RP.zoom) zoom = RP.zoom;
+  return render();
 }
 function setEditing(on) {
   editing = on;
   if (doc.type === 'rich') {
     if (doc.pages) { setEditable(doc.pages, on); $('fmtbar').classList.toggle('hidden', !on); if (on) { const a = doc.pages.querySelector('section.docx > article'); a && a.focus(); } }
     if (!on) $('findbar').classList.add('hidden');
-    updateEditBtn(); return;
+    updateEditBtn(); applyReader(); return;
   }
-  render();
+  if (on) { stopAuto(); stopTts(); }
+  const pos = doc.type === 'txt' ? getPos() : null;
+  render().then(() => pos && restorePos(pos));
 }
 function updateEditBtn() { $('editBtn').classList.toggle('active', editing); $('editBtn').textContent = editing ? '✅ Готово' : '✏️ Изменить'; }
 $('editBtn').onclick = () => setEditing(!editing);
 
 async function render() {
-  const c = $('content'); c.innerHTML = ''; c.className = '';
+  const c = $('content'); c.innerHTML = ''; c.className = ''; c.scrollTop = 0;
   $('sheetTabs').classList.toggle('hidden', doc.type !== 'xlsx');
   $('xlbar').classList.toggle('hidden', doc.type !== 'xlsx');
   $('fmtbar').classList.toggle('hidden', !(doc.type === 'rich' && editing));
@@ -326,19 +344,23 @@ async function render() {
     const width = Math.min(c.clientWidth - 24, 900);
     const pdf = doc.pdf;
     const box = document.createElement('div'); box.className = 'pdfpages'; c.appendChild(box);
-    applyZoom();
-    for (let i = 1; i <= pdf.numPages; i++) {
+    const pages = [];
+    for (let i = 1; i <= pdf.numPages; i++) { // сначала все страницы-заготовки, чтобы сразу перейти к нужной
       const page = await pdf.getPage(i);
       if (!doc || doc.pdf !== pdf) return;
       const vp1 = page.getViewport({ scale: 1 });
       const wrap = document.createElement('div'); wrap.className = 'page'; wrap.style.width = width + 'px';
-      const cv = document.createElement('canvas'); cv.style.aspectRatio = vp1.width + ' / ' + vp1.height;
+      const cv = document.createElement('canvas'); cv.style.aspectRatio = vp1.width + ' / ' + vp1.height; cv.style.width = '100%';
       cv.dataset.page = i; cv.dataset.css = width;
-      wrap.appendChild(cv); box.appendChild(wrap);
-      await renderPdfPage(page, cv, width, zoom);
+      wrap.appendChild(cv); box.appendChild(wrap); pages.push({ page, cv });
     }
+    applyZoom(); applyReader();
+    if (doc.savedPos) restorePos(doc.savedPos);
+    const first = Math.max(0, getPos()?.page || 0);
+    const order = pages.map((p, i) => i).sort((a, b) => (a < first ? first - a + 0.5 : a - first) - (b < first ? first - b + 0.5 : b - first));
+    (async () => { for (const i of order) { if (!doc || doc.pdf !== pdf) return; await renderPdfPage(pages[i].page, pages[i].cv, width, zoom); } })();
   }
-  applyZoom();
+  applyZoom(); applyReader(); updateProgress();
 }
 async function renderPdfPage(page, cv, cssWidth, z) {
   const vp1 = page.getViewport({ scale: 1 });
@@ -394,6 +416,7 @@ function setZoom(z, anchor) {
   const ax = anchor ? anchor.x - rect.left : 0, ay = anchor ? anchor.y - rect.top : 0;
   const fx = (c.scrollLeft + ax) / old, fy = (c.scrollTop + ay) / old;
   zoom = z; applyZoom();
+  if (doc && (doc.type === 'txt' || doc.reflow)) { RP.zoom = z; saveRP(); }
   c.scrollLeft = fx * z - ax; c.scrollTop = fy * z - ay;
 }
 $('zoomIn').onclick = () => setZoom(STEPS.find((s) => s > zoom + 0.001) ?? ZMAX);
@@ -889,7 +912,7 @@ const W = {
   reflow() {
     if (!doc?.pages) return; doc.reflow = !doc.reflow; doc.pages.classList.toggle('reflow', doc.reflow);
     zoom = 1; if (!doc.reflow) { const c = $('content'), sec = doc.pages.querySelector('section.docx'); const fit = (c.clientWidth - 16) / (sec.offsetWidth + 16); if (fit < 1) zoom = Math.max(ZMIN, Math.floor(fit * 100) / 100); }
-    applyZoom(); $('wReflow').classList.toggle('on', doc.reflow); toast(doc.reflow ? 'Режим чтения: текст по ширине экрана' : 'Разметка страницы');
+    applyZoom(); applyReader(); $('wReflow').classList.toggle('on', doc.reflow); toast(doc.reflow ? 'Режим чтения: текст по ширине экрана' : 'Разметка страницы');
   },
   table() {
     const r = +prompt('Сколько строк?', '3') || 0, c = +prompt('Сколько столбцов?', '3') || 0; if (!(r > 0 && c > 0)) return;
@@ -1242,9 +1265,249 @@ if (isNative) {
 
 // Кнопка «Назад» на Android
 if (isNative) {
-  import('@capacitor/app').then(({ App }) => App.addListener('backButton', () => {
+  import('@capacitor/app').then(({ App }) => { App.addListener('pause', () => { if (doc) savePos(); }); return App.addListener('backButton', () => {
     if (!$('sheet').classList.contains('hidden')) closeSheet();
     else if (doc || !$('about').classList.contains('hidden') || !$('merge').classList.contains('hidden')) $('backBtn').click();
     else App.exitApp();
-  })).catch(() => {});
+  }); }).catch(() => {});
 }
+
+// ---------- Читалка: история, темы, оглавление, закладки, автопрокрутка, чтение вслух ----------
+const THEMES = {
+  white: { name: 'Белая', bg: '#ffffff', fg: '#1b1b1b' },
+  book: { name: 'Книжная', bg: '#f6efdf', fg: '#463826' },
+  sepia: { name: 'Сепия', bg: '#eadcc0', fg: '#4a3a24' },
+  green: { name: 'Зелёная', bg: '#dcecd9', fg: '#1f3a24' },
+  gray: { name: 'Серая', bg: '#d6d7d9', fg: '#202124' },
+  night: { name: 'Ночная', bg: '#1f2024', fg: '#c9c9c9' },
+  black: { name: 'Чёрная', bg: '#000000', fg: '#9e9e9e' },
+};
+const FONTS = { '': 'Как в книге', 'Georgia, "Times New Roman", serif': 'С засечками', 'Roboto, Arial, sans-serif': 'Без засечек', '"Courier New", monospace': 'Моноширинный' };
+const RP_KEY = 'lopro.reader';
+let RP = { theme: 'book', font: '', lh: 0, margin: 18, justify: true, warm: 0, dim: 0, zoom: 1, speed: 40, rate: 1 };
+try { Object.assign(RP, JSON.parse(localStorage.getItem(RP_KEY) || '{}')); } catch (e) { /* */ }
+const saveRP = () => { try { localStorage.setItem(RP_KEY, JSON.stringify(RP)); } catch (e) { /* */ } };
+
+const isReadable = () => doc && ['rich', 'txt', 'pdf'].includes(doc.type);
+const isBookMode = () => doc && ((doc.type === 'rich' && doc.reflow) || doc.type === 'txt' || doc.type === 'pdf') && !editing;
+function applyReader() {
+  const c = $('content');
+  const on = !!doc && isBookMode();
+  c.classList.toggle('reader', on);
+  const th = THEMES[RP.theme] || THEMES.white;
+  c.style.setProperty('--rbg', th.bg); c.style.setProperty('--rfg', th.fg);
+  c.style.setProperty('--rmar', RP.margin + 'px'); c.style.setProperty('--rff', RP.font || 'inherit'); c.style.setProperty('--rlh', RP.lh || 'normal');
+  c.dataset.theme = RP.theme;
+  c.classList.toggle('themed', on && RP.theme !== 'white');
+  c.classList.toggle('ff', on && !!RP.font); c.classList.toggle('lh', on && !!RP.lh); c.classList.toggle('just', on && RP.justify);
+  document.documentElement.style.setProperty('--warm', on ? RP.warm : 0); document.documentElement.style.setProperty('--dim', on ? RP.dim : 0);
+  $('readbar').classList.toggle('hidden', !(doc && isReadable() && !editing));
+  if (!on) document.body.classList.remove('immersive');
+}
+
+// ---------- позиция ----------
+const RB = 'p,h1,h2,h3,h4,h5,h6,li,img,tr,blockquote';
+function readerBlocks() { return doc?.pages ? [...doc.pages.querySelectorAll('section.docx > article')].flatMap((a) => [...a.querySelectorAll(RB)]).filter((e) => (!e.closest('li') || e.tagName === 'LI') && (e.tagName === 'TR' || !e.closest('tr'))) : []; }
+function scroller() { return doc?.type === 'txt' ? $('content').querySelector('textarea.txt') : $('content'); }
+function getPos() {
+  const sc = scroller(); if (!sc) return null;
+  const max = Math.max(1, sc.scrollHeight - sc.clientHeight);
+  const pos = { frac: Math.min(1, sc.scrollTop / max) };
+  const top = sc.getBoundingClientRect().top + 4;
+  if (doc.type === 'rich') { const bl = readerBlocks(); const i = bl.findIndex((b) => b.getBoundingClientRect().bottom > top); if (i >= 0) { pos.idx = i; pos.text = (bl[i].innerText || '').trim().slice(0, 80); } }
+  if (doc.type === 'pdf') { const pages = [...$('content').querySelectorAll('.pdfpages .page')]; const i = pages.findIndex((p) => p.getBoundingClientRect().bottom > top); if (i >= 0) { pos.page = i; const r = pages[i].getBoundingClientRect(); pos.pageOff = Math.max(0, (top - r.top) / r.height); } }
+  return pos;
+}
+function restorePos(pos) {
+  const sc = scroller(); if (!sc || !pos) return;
+  if (doc.type === 'rich' && pos.idx != null) { const b = readerBlocks()[pos.idx]; if (b) { b.scrollIntoView({ block: 'start' }); return; } }
+  if (doc.type === 'pdf' && pos.page != null) { const p = $('content').querySelectorAll('.pdfpages .page')[pos.page]; if (p) { sc.scrollTop += p.getBoundingClientRect().top - sc.getBoundingClientRect().top + (pos.pageOff || 0) * p.getBoundingClientRect().height; return; } }
+  sc.scrollTop = (pos.frac || 0) * Math.max(0, sc.scrollHeight - sc.clientHeight);
+}
+let posTimer;
+function trackPos() {
+  updateProgress();
+  clearTimeout(posTimer);
+  posTimer = setTimeout(savePos, 700);
+}
+function savePos() { if (!doc?.libId || doc.ready === false || !isReadable()) return; const pos = getPos(); if (pos) { doc.savedPos = pos; library.update(doc.libId, { pos, progress: pos.frac, openedAt: Date.now() }); } }
+document.addEventListener('visibilitychange', () => { if (document.hidden && doc) savePos(); });
+function updateProgress() {
+  if (!doc || !isReadable()) return;
+  const sc = scroller(); if (!sc) return;
+  const f = Math.min(1, sc.scrollTop / Math.max(1, sc.scrollHeight - sc.clientHeight));
+  if (document.activeElement !== $('rProgress')) $('rProgress').value = Math.round(f * 1000);
+  let label = Math.round(f * 100) + '%';
+  if (doc.type === 'pdf') { const mid = sc.getBoundingClientRect().top + sc.clientHeight / 2; const i = [...$('content').querySelectorAll('.pdfpages .page')].findIndex((p) => p.getBoundingClientRect().bottom > mid); if (i >= 0) label = `${i + 1}/${doc.pdf.numPages}`; }
+  $('rPct').textContent = label;
+}
+$('content').addEventListener('scroll', () => { if (isReadable()) trackPos(); }, { passive: true });
+document.addEventListener('scroll', (e) => { if (e.target?.classList?.contains('txt')) trackPos(); }, { capture: true, passive: true });
+$('rProgress').addEventListener('input', (e) => { const sc = scroller(); if (sc) sc.scrollTop = (+e.target.value / 1000) * (sc.scrollHeight - sc.clientHeight); trackPos(); });
+
+// ---------- касания: листание и полный экран ----------
+$('content').addEventListener('click', (e) => {
+  if (!doc || !isBookMode() || e.target.closest('a,button,input,select,textarea:not([readonly])')) return;
+  if (getSelection().toString()) return;
+  const sc = scroller(), r = $('content').getBoundingClientRect(), x = (e.clientX - r.left) / r.width;
+  if (x < 0.28) sc.scrollBy({ top: -(sc.clientHeight - 48), behavior: 'smooth' });
+  else if (x > 0.72) sc.scrollBy({ top: sc.clientHeight - 48, behavior: 'smooth' });
+  else document.body.classList.toggle('immersive');
+});
+
+// ---------- оформление ----------
+function readerSettings() {
+  const box = $('sheetItems'); $('sheetTitle').textContent = 'Оформление чтения'; box.innerHTML = '';
+  const row = (label, html) => { const d = document.createElement('div'); d.className = 'rs-row'; d.innerHTML = `<div class="rs-l">${label}</div><div class="rs-c">${html}</div>`; box.appendChild(d); return d; };
+  row('Тема', Object.entries(THEMES).map(([k, t]) => `<button class="rs-theme${RP.theme === k ? ' on' : ''}" data-k="${k}" style="background:${t.bg};color:${t.fg}">${t.name}</button>`).join(''));
+  row('Размер текста', `<button data-z="-1">A−</button><span class="rs-v">${Math.round(zoom * 100)}%</span><button data-z="1">A+</button>`);
+  row('Шрифт', `<select data-s="font">${Object.entries(FONTS).map(([v, n]) => `<option value='${v}' ${RP.font === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`);
+  row('Межстрочный', `<select data-s="lh">${[[0, 'Как в книге'], [1.3, '1,3'], [1.5, '1,5'], [1.7, '1,7'], [2, '2,0']].map(([v, n]) => `<option value="${v}" ${+RP.lh === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`);
+  row('Поля', `<input type="range" min="4" max="60" value="${RP.margin}" data-r="margin">`);
+  row('По ширине', `<label class="rs-sw"><input type="checkbox" data-c="justify" ${RP.justify ? 'checked' : ''}> выравнивать текст</label>`);
+  row('Тёплый свет', `<input type="range" min="0" max="0.45" step="0.01" value="${RP.warm}" data-r="warm"><small>меньше синего, легче глазам</small>`);
+  row('Затемнение', `<input type="range" min="0" max="0.7" step="0.01" value="${RP.dim}" data-r="dim">`);
+  box.querySelectorAll('.rs-theme').forEach((b) => (b.onclick = () => { RP.theme = b.dataset.k; saveRP(); applyReader(); box.querySelectorAll('.rs-theme').forEach((x) => x.classList.toggle('on', x === b)); }));
+  box.querySelectorAll('[data-z]').forEach((b) => (b.onclick = () => { (+b.dataset.z > 0 ? $('zoomIn') : $('zoomOut')).click(); box.querySelector('.rs-v').textContent = Math.round(zoom * 100) + '%'; }));
+  box.querySelectorAll('[data-s]').forEach((s) => (s.onchange = () => { RP[s.dataset.s] = s.dataset.s === 'lh' ? +s.value : s.value; saveRP(); applyReader(); }));
+  box.querySelectorAll('[data-r]').forEach((s) => (s.oninput = () => { RP[s.dataset.r] = +s.value; saveRP(); applyReader(); }));
+  box.querySelectorAll('[data-c]').forEach((s) => (s.onchange = () => { RP[s.dataset.c] = s.checked; saveRP(); applyReader(); }));
+  $('sheet').classList.remove('hidden');
+}
+
+// ---------- оглавление ----------
+async function readerToc() {
+  const items = [];
+  if (doc.type === 'rich' && doc.pages) {
+    for (const a of doc.pages.querySelectorAll('section.docx > article')) {
+      for (const h of a.querySelectorAll('h1,h2,h3,p[class*="docx_heading"],p[class*="docx_title"]')) {
+        const m = h.tagName[0] === 'H' ? +h.tagName[1] : /title/.test(h.className) ? 1 : +(h.className.match(/docx_heading(\d)/) || [0, 3])[1];
+        const t = h.innerText.trim(); if (t && m <= 3) items.push({ icon: ['', '📖', '▸', '·'][m] || '·', label: (' '.repeat(m - 1)) + t.slice(0, 90), fn: () => h.scrollIntoView({ block: 'start' }) });
+      }
+    }
+  } else if (doc.type === 'pdf') {
+    const ol = await doc.pdf.getOutline().catch(() => null);
+    const walk = async (arr, lvl) => {
+      for (const o of arr || []) {
+        let page = null;
+        try { const dest = typeof o.dest === 'string' ? await doc.pdf.getDestination(o.dest) : o.dest; if (dest) page = await doc.pdf.getPageIndex(dest[0]); } catch (e) { /* */ }
+        items.push({ icon: lvl ? '·' : '📖', label: ' '.repeat(lvl) + o.title, hint: page != null ? `стр. ${page + 1}` : '', fn: () => restorePos({ page }) });
+        if (lvl < 2) await walk(o.items, lvl + 1);
+      }
+    };
+    await walk(ol, 0);
+  } else if (doc.type === 'txt') {
+    doc.text.split('\n').forEach((l, i, all) => { if (/^\s*(глава|chapter|часть|part|пролог|эпилог|prologue|epilogue|bob|qism)(?=[\s.:\d]|$)/i.test(l) && l.trim().length < 80) items.push({ icon: '📖', label: l.trim(), fn: () => { const ta = scroller(); ta.scrollTop = (i / all.length) * ta.scrollHeight; } }); });
+  }
+  if (!items.length) return toast('В этом файле нет оглавления');
+  sheetMenu('Оглавление', items);
+}
+
+// ---------- закладки ----------
+async function readerBookmarks(delMode) {
+  const m = doc.libId ? await library.getMeta(doc.libId) : null;
+  const bms = m?.bookmarks || doc.bookmarks || [];
+  const items = [];
+  if (!delMode) items.push({ icon: '➕', label: 'Добавить закладку здесь', fn: async () => {
+    const pos = getPos(); if (!pos) return;
+    const label = pos.text || (doc.type === 'pdf' ? `Страница ${(pos.page || 0) + 1}` : `${Math.round(pos.frac * 100)}%`);
+    bms.push({ pos, label, at: Date.now() }); doc.bookmarks = bms;
+    if (doc.libId) await library.update(doc.libId, { bookmarks: bms });
+    toast('Закладка добавлена');
+  } });
+  bms.forEach((b, i) => items.push({ icon: delMode ? '🗑️' : '🔖', label: b.label, hint: `${Math.round((b.pos.frac || 0) * 100)}% · ${new Date(b.at).toLocaleDateString('ru-RU')}`,
+    fn: async () => { if (delMode) { bms.splice(i, 1); doc.bookmarks = bms; if (doc.libId) await library.update(doc.libId, { bookmarks: bms }); toast('Закладка удалена'); } else restorePos(b.pos); } }));
+  if (!delMode && bms.length) items.push({ icon: '🗑️', label: 'Удалить закладку…', fn: () => readerBookmarks(true) });
+  sheetMenu(delMode ? 'Какую закладку удалить?' : 'Закладки', items);
+}
+
+// ---------- автопрокрутка ----------
+let autoRAF = null, autoLast = 0, autoAcc = 0;
+function autoStep(t) {
+  const sc = scroller(); if (!sc || !autoRAF) return;
+  const dt = autoLast ? (t - autoLast) / 1000 : 0; autoLast = t;
+  autoAcc += RP.speed * dt; const px = Math.floor(autoAcc); if (px >= 1) { sc.scrollTop += px; autoAcc -= px; }
+  if (sc.scrollTop >= sc.scrollHeight - sc.clientHeight - 1) return stopAuto();
+  autoRAF = requestAnimationFrame(autoStep);
+}
+function startAuto() { stopTts(); autoLast = 0; autoAcc = 0; autoRAF = requestAnimationFrame(autoStep); $('autobar').classList.remove('hidden'); $('autoSpeed').textContent = RP.speed; }
+function stopAuto() { if (autoRAF) cancelAnimationFrame(autoRAF); autoRAF = null; $('autobar').classList.add('hidden'); }
+$('autoStop').onclick = stopAuto;
+$('autoSlow').onclick = () => { RP.speed = Math.max(5, Math.round(RP.speed / 1.25)); saveRP(); $('autoSpeed').textContent = RP.speed; };
+$('autoFast').onclick = () => { RP.speed = Math.min(400, Math.round(RP.speed * 1.25)); saveRP(); $('autoSpeed').textContent = RP.speed; };
+
+// ---------- чтение вслух ----------
+let ttsOn = false, ttsNative = null;
+async function ttsEngine() {
+  if (ttsNative === null) { ttsNative = false; if (isNative) { try { const { TextToSpeech } = await import('@capacitor-community/text-to-speech'); ttsNative = TextToSpeech; } catch (e) { ttsNative = false; } } }
+  return ttsNative;
+}
+const langOf = (t) => (/[а-яё]/i.test(t) ? 'ru-RU' : 'en-US');
+async function speak(text) {
+  const eng = await ttsEngine();
+  if (eng) { await eng.speak({ text, lang: langOf(text), rate: RP.rate, pitch: 1, volume: 1, category: 'playback', queueStrategy: 0 }); return; }
+  if (!('speechSynthesis' in window)) throw new Error('чтение вслух не поддерживается на этом устройстве');
+  await new Promise((res, rej) => { const u = new SpeechSynthesisUtterance(text); u.lang = langOf(text); u.rate = RP.rate; u.onend = res; u.onerror = (e) => (e.error === 'interrupted' || e.error === 'canceled' ? res() : rej(new Error(e.error))); speechSynthesis.speak(u); });
+}
+function ttsChunks() { // абзацы, начиная с текущего места
+  if (doc.type === 'rich') { const bl = readerBlocks().filter((b) => b.tagName !== 'IMG' && b.tagName !== 'TR'); const p = getPos(); const all = readerBlocks(); const from = p?.idx != null ? bl.indexOf(all[p.idx]) : 0; return bl.slice(Math.max(0, from)).map((el) => ({ el, text: el.innerText.trim() })).filter((x) => x.text); }
+  if (doc.type === 'txt') { const ta = scroller(); const paras = doc.text.split(/\n\s*\n|\n/); const start = Math.floor((ta.scrollTop / Math.max(1, ta.scrollHeight)) * paras.length); return paras.slice(start).map((t) => ({ text: t.trim() })).filter((x) => x.text); }
+  return null;
+}
+async function startTts() {
+  stopAuto();
+  let chunks = ttsChunks();
+  if (doc.type === 'pdf') { const p = getPos(); chunks = []; for (let i = (p?.page || 0) + 1; i <= doc.pdf.numPages; i++) chunks.push({ page: i }); }
+  if (!chunks || !chunks.length) return toast('Нечего читать');
+  ttsOn = true; $('ttsbar').classList.remove('hidden'); $('ttsRate').textContent = RP.rate.toFixed(1) + '×';
+  try {
+    for (const ch of chunks) {
+      if (!ttsOn) break;
+      let text = ch.text;
+      if (ch.page) { const tc = await (await doc.pdf.getPage(ch.page)).getTextContent(); text = tc.items.map((i) => i.str + (i.hasEOL ? '\n' : '')).join('').trim(); restorePos({ page: ch.page - 1 }); }
+      if (ch.el) { document.querySelectorAll('.tts-cur').forEach((x) => x.classList.remove('tts-cur')); ch.el.classList.add('tts-cur'); ch.el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+      for (const part of (text || '').match(/[\s\S]{1,3500}(?=\s|$)|[\s\S]{1,3500}/g) || []) { if (!ttsOn) break; await speak(part); }
+    }
+  } catch (e) { toast('Чтение вслух: ' + e.message); }
+  stopTts();
+}
+async function stopTts() {
+  if (!ttsOn) return; ttsOn = false; $('ttsbar').classList.add('hidden');
+  document.querySelectorAll('.tts-cur').forEach((x) => x.classList.remove('tts-cur'));
+  const eng = await ttsEngine(); try { if (eng) await eng.stop(); else if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch (e) { /* */ }
+}
+$('ttsStop').onclick = stopTts;
+$('ttsSlow').onclick = () => { RP.rate = Math.max(0.5, Math.round((RP.rate - 0.1) * 10) / 10); saveRP(); $('ttsRate').textContent = RP.rate.toFixed(1) + '×'; };
+$('ttsFast').onclick = () => { RP.rate = Math.min(2.5, Math.round((RP.rate + 0.1) * 10) / 10); saveRP(); $('ttsRate').textContent = RP.rate.toFixed(1) + '×'; };
+
+$('rToc').onclick = () => readerToc().catch(fail);
+$('rMarks').onclick = () => readerBookmarks().catch(fail);
+$('rLook').onclick = () => {
+  if (doc.type === 'rich' && !doc.reflow) { W.reflow(); }
+  readerSettings();
+};
+$('rAuto').onclick = () => (autoRAF ? stopAuto() : startAuto());
+$('rTts').onclick = () => (ttsOn ? stopTts() : startTts());
+$('rFind').onclick = () => { if (doc.type === 'rich') { W.find(); } else toast('Поиск доступен в документах и книгах'); };
+
+// ---------- «Недавние» на главном экране ----------
+const relDate = (t) => { const d = (Date.now() - t) / 864e5; return d < 1 ? 'сегодня' : d < 2 ? 'вчера' : d < 7 ? `${Math.floor(d)} дн. назад` : new Date(t).toLocaleDateString('ru-RU'); };
+async function renderRecent() {
+  const all = await library.list();
+  const box = $('recent'); box.classList.toggle('hidden', !all.length);
+  const list = $('recentList'); list.innerHTML = '';
+  for (const m of all.slice(0, 30)) {
+    const ext = extOf(m.name);
+    const b = document.createElement('div'); b.className = 'rec';
+    const pct = Math.round((m.progress || 0) * 100);
+    b.innerHTML = `<span class="ic">${ICON[(EXT[ext] || [])[0]] || '📎'}</span><span class="fn"><b>${esc(m.title || m.name)}</b>${m.author ? `<small>${esc(m.author)}</small>` : ''}<small>${esc(ext.toUpperCase())} · ${relDate(m.openedAt)}${m.bookmarks?.length ? ` · 🔖${m.bookmarks.length}` : ''}</small>${['rich', 'txt', 'pdf'].includes(m.type) ? `<span class="bar"><i style="width:${pct}%"></i></span>` : ''}</span><span class="pct">${['rich', 'txt', 'pdf'].includes(m.type) ? pct + '%' : ''}</span><button class="x" title="Убрать из истории">✕</button>`;
+    b.onclick = async (e) => {
+      if (e.target.classList.contains('x')) { await library.forget(m.id); renderRecent(); return; }
+      if (m.noCopy) { toast('Файл слишком большой для истории — откройте его снова'); return $('fileInput').click(); }
+      try { busy(true, 'Открываю…'); const f = await library.getFile(m.id); if (!f) throw new Error('файл не найден в истории'); stack.length = 0; await openFile(f); } catch (err) { fail(err); }
+    };
+    list.appendChild(b);
+  }
+}
+$('recentClear').onclick = async () => { if (!confirm('Очистить историю чтения? Сами файлы на телефоне не удалятся.')) return; await library.clearAll(); renderRecent(); };
+renderRecent();

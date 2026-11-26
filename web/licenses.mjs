@@ -6,7 +6,7 @@ const NM = 'node_modules';
 // JS-библиотеки, которые попадают в приложение (включая встроенные в готовые сборки mammoth/html2canvas/docx)
 const JS = [
   ['@capacitor/core', 'Основа приложения'], ['@capacitor/app', 'Кнопка «Назад»'], ['@capacitor/filesystem', 'Работа с файлами'],
-  ['@capacitor/share', 'Поделиться'], ['@capacitor/synapse', 'Связь с Android'],
+  ['@capacitor/share', 'Поделиться'], ['@capacitor-community/text-to-speech', 'Чтение вслух'], ['@capacitor/synapse', 'Связь с Android'],
   ['pdfjs-dist', 'Просмотр PDF (Mozilla PDF.js)'], ['xlsx-js-style', 'Excel с оформлением (SheetJS)'],
   ['mammoth', 'Чтение Word'], ['jszip', 'ZIP внутри Word'], ['@xmldom/xmldom', 'XML'], ['lop', 'Разбор документов'], ['option', 'Разбор документов'],
   ['underscore', 'Утилиты'], ['xmlbuilder', 'XML'], ['dingbat-to-unicode', 'Символы Word'], ['base64-js', 'Base64'],

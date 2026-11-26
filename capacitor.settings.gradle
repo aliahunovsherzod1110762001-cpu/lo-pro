@@ -10,3 +10,6 @@ project(':capacitor-filesystem').projectDir = new File(settingsDir, 'libs/capaci
 
 include ':capacitor-share'
 project(':capacitor-share').projectDir = new File(settingsDir, 'libs/capacitor-share')
+
+include ':capacitor-community-text-to-speech'
+project(':capacitor-community-text-to-speech').projectDir = new File(settingsDir, 'libs/capacitor-community-text-to-speech')

@@ -207,7 +207,7 @@ section.lp-sec{background-image:repeating-linear-gradient(to bottom,transparent 
 #docxStyles{display:none}
 
 /* ---------- Недавние ---------- */
-#recent{margin:4px 0 14px}
+
 #content.reader ~ #wordStatus{display:none}
 .rec-head{display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:16px;margin:0 4px 8px}
 .rec-head button{border:0;background:none;color:var(--muted);font-size:13px}
@@ -288,3 +288,46 @@ html::after{background:#000;opacity:var(--dim,0)}
 .rs-theme{flex:1 0 28%;height:44px;border-radius:10px;border:2px solid var(--line);font-size:13px;font-weight:600}
 .rs-theme.on{border-color:var(--blue);box-shadow:0 0 0 2px var(--blue)}
 .rs-sw{display:flex;gap:8px;align-items:center;font-size:14px}
+
+.ts-btns{display:flex;flex-direction:column;gap:8px;padding:10px 4px}
+.ts-btns button{height:46px;border-radius:10px;border:1px solid var(--line);background:#f3f5f9;font-size:15px;font-weight:600;color:var(--text)}
+.ts-btns button:active{background:#e3e9f7}
+.rs-c select + select{margin-top:6px}
+#tsVoice{flex-basis:100%}
+.ts-dict{width:100%;min-height:200px;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:15px;font-family:inherit}
+#ttsbar{padding:4px 6px;gap:4px}
+
+/* ---------- главный экран: продолжить / история ---------- */
+.home-row{display:flex;gap:10px;margin:0 0 14px}
+.continue{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:14px;border:1px solid var(--line);background:#fff;text-align:left;color:var(--text)}
+.continue .ic{font-size:26px}
+.continue .fn{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.continue small{font-size:11px;color:var(--muted)}
+.continue b{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.continue .bar{display:block;height:4px;background:#e6e9f0;border-radius:2px;overflow:hidden;margin-top:3px}
+.continue .bar i{display:block;height:100%;width:0;background:var(--blue)}
+.continue .pct{font-weight:700;color:var(--blue);font-size:13px}
+.hist-btn{flex:0 0 78px;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border-radius:14px;border:1px solid var(--line);background:#fff;font-size:24px;color:var(--text);padding:8px 4px}
+.hist-btn small{font-size:12px;font-weight:600}
+.hist-btn i{position:absolute;top:4px;right:6px;font-style:normal;font-size:11px;background:var(--blue);color:#fff;border-radius:9px;padding:0 6px;line-height:17px}
+.home-row:has(.continue.hidden) .hist-btn{flex:1;flex-direction:row;gap:10px;font-size:20px;padding:12px}
+#history{padding:12px 16px;max-width:720px;margin:0 auto}
+
+/* ---------- в режиме чтения весь экран в цвет страницы ---------- */
+body.rtheme{--bar:color-mix(in srgb,var(--rbg) 90%,var(--rfg));--bline:color-mix(in srgb,var(--rfg) 18%,var(--rbg));background:var(--rbg)}
+body.rtheme #topbar{background:var(--bar);color:var(--rfg);transition:background .2s}
+body.rtheme #topbar .icon-btn{color:var(--rfg)}
+body.rtheme #viewer,body.rtheme #content{background:var(--rbg)}
+body.rtheme #toolbar,body.rtheme #readbar,body.rtheme #wordStatus,body.rtheme #findbar{background:var(--bar);border-color:var(--bline);color:var(--rfg)}
+body.rtheme .tb-btn{background:transparent;color:var(--rfg);border-color:var(--bline)}
+body.rtheme .tb-btn.primary{background:color-mix(in srgb,var(--rfg) 16%,var(--rbg));border-color:var(--bline);color:var(--rfg)}
+body.rtheme .rb-btns button{color:var(--rfg)}
+body.rtheme .rb-btns small,body.rtheme #rPct{color:color-mix(in srgb,var(--rfg) 70%,var(--rbg))}
+body.rtheme .rb-prog input{accent-color:color-mix(in srgb,var(--rfg) 65%,var(--rbg))}
+body.rtheme #zoombar{background:color-mix(in srgb,var(--bar) 94%,transparent);border-color:var(--bline)}
+body.rtheme #zoombar button{color:var(--rfg)}
+body.rtheme .note{background:transparent;color:var(--rfg);border-color:var(--bline)}
+body.rtheme .floatbar{background:color-mix(in srgb,var(--rfg) 85%,var(--rbg));color:var(--rbg)}
+body.rtheme .floatbar button{color:var(--rbg)}
+body.rtheme #findbar input{background:var(--rbg);color:var(--rfg);border-color:var(--bline)}
+body.rtheme .rb-btns button:active,body.rtheme #zoombar button:active{background:var(--bline)}

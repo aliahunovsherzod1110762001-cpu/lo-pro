@@ -17,7 +17,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '1.7';
+const APP_VERSION = '1.8';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -222,12 +222,12 @@ function sheetToRows(ws) {
 
 // ---------- экраны ----------
 function showHome() {
-  if (doc) savePos();
+  const saving = doc ? savePos() : null;
   stopAuto(); stopTts(); document.body.classList.remove('immersive');
-  $('readbar').classList.add('hidden'); $('content').className = '';
+  $('readbar').classList.add('hidden'); $('content').className = ''; document.body.classList.remove('rtheme', 'rdark'); document.querySelector('meta[name=theme-color]')?.setAttribute('content', '#1f4fd1');
   document.documentElement.style.setProperty('--warm', 0); document.documentElement.style.setProperty('--dim', 0);
-  renderRecent();
-  $('merge').classList.add('hidden'); $('about').classList.add('hidden'); $('aboutBtn').classList.remove('hidden');
+  Promise.resolve(saving).then(renderRecent);
+  $('merge').classList.add('hidden'); $('about').classList.add('hidden'); $('history').classList.add('hidden'); $('aboutBtn').classList.remove('hidden');
   doc = null; editing = false; dirty = false; stack.length = 0;
   $('viewer').classList.add('hidden'); $('home').classList.remove('hidden');
   $('backBtn').classList.add('hidden'); $('title').textContent = 'Lo Pro Документ';
@@ -260,14 +260,14 @@ async function showAbout() {
 $('aboutBtn').onclick = showAbout;
 
 $('backBtn').onclick = () => {
-  if (!$('about').classList.contains('hidden') || !$('merge').classList.contains('hidden')) return showHome();
+  if (!$('about').classList.contains('hidden') || !$('merge').classList.contains('hidden') || !$('history').classList.contains('hidden')) return showHome();
   if (dirty && !confirm('Есть несохранённые изменения. Выйти без сохранения?')) return;
   if (document.body.classList.contains('immersive')) return document.body.classList.remove('immersive');
   if (doc) { savePos(); stopAuto(); stopTts(); }
   if (stack.length) { doc = stack.pop(); showViewer().then(() => { if (doc?.savedPos && isReadable()) restorePos(doc.savedPos); }); } else showHome();
 };
 function showViewer() {
-  $('merge').classList.add('hidden'); $('about').classList.add('hidden'); $('aboutBtn').classList.add('hidden');
+  $('merge').classList.add('hidden'); $('about').classList.add('hidden'); $('history').classList.add('hidden'); $('aboutBtn').classList.add('hidden');
   editing = false; dirty = false; zoom = 1; baseW = 0;
   $('zoombar').classList.toggle('hidden', doc.type === 'archive');
   $('home').classList.add('hidden'); $('viewer').classList.remove('hidden');
@@ -1316,7 +1316,7 @@ if (isNative) {
 if (isNative) {
   import('@capacitor/app').then(({ App }) => { App.addListener('pause', () => { if (doc) savePos(); }); return App.addListener('backButton', () => {
     if (!$('sheet').classList.contains('hidden')) closeSheet();
-    else if (doc || !$('about').classList.contains('hidden') || !$('merge').classList.contains('hidden')) $('backBtn').click();
+    else if (doc || !$('about').classList.contains('hidden') || !$('merge').classList.contains('hidden') || !$('history').classList.contains('hidden')) $('backBtn').click();
     else App.exitApp();
   }); }).catch(() => {});
 }
@@ -1347,6 +1347,10 @@ function applyReader() {
   c.style.setProperty('--rbg', th.bg); c.style.setProperty('--rfg', th.fg);
   c.style.setProperty('--rmar', RP.margin + 'px'); c.style.setProperty('--rff', RP.font || 'inherit'); c.style.setProperty('--rlh', RP.lh || 'normal');
   c.dataset.theme = RP.theme;
+  const rs = document.documentElement.style; rs.setProperty('--rbg', th.bg); rs.setProperty('--rfg', th.fg);
+  document.body.classList.toggle('rtheme', on && RP.theme !== 'white');
+  document.body.classList.toggle('rdark', on && ['night', 'black'].includes(RP.theme));
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', on && RP.theme !== 'white' ? th.bg : '#1f4fd1');
   c.classList.toggle('themed', on && RP.theme !== 'white');
   c.classList.toggle('ff', on && !!RP.font); c.classList.toggle('lh', on && !!RP.lh); c.classList.toggle('just', on && RP.justify);
   document.documentElement.style.setProperty('--warm', on ? RP.warm : 0); document.documentElement.style.setProperty('--dim', on ? RP.dim : 0);
@@ -1379,7 +1383,7 @@ function trackPos() {
   clearTimeout(posTimer);
   posTimer = setTimeout(savePos, 700);
 }
-function savePos() { if (!doc?.libId || doc.ready === false || !isReadable()) return; const pos = getPos(); if (pos) { doc.savedPos = pos; library.update(doc.libId, { pos, progress: pos.frac, openedAt: Date.now() }); } }
+function savePos() { if (!doc?.libId || doc.ready === false || !isReadable()) return; const pos = getPos(); if (pos) { doc.savedPos = pos; return library.update(doc.libId, { pos, progress: pos.frac, openedAt: Date.now() }); } }
 document.addEventListener('visibilitychange', () => { if (document.hidden && doc) savePos(); });
 function updateProgress() {
   if (!doc || !isReadable()) return;
@@ -1416,6 +1420,7 @@ function readerSettings() {
   row('По ширине', `<label class="rs-sw"><input type="checkbox" data-c="justify" ${RP.justify ? 'checked' : ''}> выравнивать текст</label>`);
   row('Тёплый свет', `<input type="range" min="0" max="0.45" step="0.01" value="${RP.warm}" data-r="warm"><small>меньше синего, легче глазам</small>`);
   row('Затемнение', `<input type="range" min="0" max="0.7" step="0.01" value="${RP.dim}" data-r="dim">`);
+  { const d = document.createElement('div'); d.className = 'ts-btns'; d.innerHTML = '<button id="rsVoice">🔊 Голос и чтение вслух…</button>'; box.appendChild(d); d.querySelector('button').onclick = () => ttsSettings().catch(fail); }
   box.querySelectorAll('.rs-theme').forEach((b) => (b.onclick = () => { RP.theme = b.dataset.k; saveRP(); applyReader(); box.querySelectorAll('.rs-theme').forEach((x) => x.classList.toggle('on', x === b)); }));
   box.querySelectorAll('[data-z]').forEach((b) => (b.onclick = () => { (+b.dataset.z > 0 ? $('zoomIn') : $('zoomOut')).click(); box.querySelector('.rs-v').textContent = Math.round(zoom * 100) + '%'; }));
   box.querySelectorAll('[data-s]').forEach((s) => (s.onchange = () => { RP[s.dataset.s] = s.dataset.s === 'lh' ? +s.value : s.value; saveRP(); applyReader(); }));
@@ -1485,49 +1490,155 @@ $('autoStop').onclick = stopAuto;
 $('autoSlow').onclick = () => { RP.speed = Math.max(5, Math.round(RP.speed / 1.25)); saveRP(); $('autoSpeed').textContent = RP.speed; };
 $('autoFast').onclick = () => { RP.speed = Math.min(400, Math.round(RP.speed * 1.25)); saveRP(); $('autoSpeed').textContent = RP.speed; };
 
-// ---------- чтение вслух ----------
-let ttsOn = false, ttsNative = null;
-async function ttsEngine() {
-  if (ttsNative === null) { ttsNative = false; if (isNative) { try { const { TextToSpeech } = await import('@capacitor-community/text-to-speech'); ttsNative = TextToSpeech; } catch (e) { ttsNative = false; } } }
-  return ttsNative;
+// ---------- чтение вслух (любой синтезатор речи телефона: Google TTS, Samsung, RHVoice…) ----------
+const Speech = isNative ? registerPlugin('Speech') : null;
+RP = Object.assign({ ttsEngine: '', ttsVoices: {}, ttsNet: false, pitch: 1, ttsLang: 'auto', ttsSleep: 0, ttsDict: '' }, RP);
+let ttsOn = false, ttsJump = null, ttsReady = null, ttsSleepTimer = null, ttsInfo = null;
+async function ttsInit() {
+  if (!Speech) return null;
+  if (!ttsReady) ttsReady = Speech.init({ engine: RP.ttsEngine || '' }).then((r) => (ttsInfo = r)).catch((e) => { ttsReady = null; throw e; });
+  return ttsReady;
 }
-const langOf = (t) => (/[а-яё]/i.test(t) ? 'ru-RU' : 'en-US');
+function webVoices() {
+  if (!('speechSynthesis' in window)) return [];
+  return speechSynthesis.getVoices().map((v) => ({ name: v.voiceURI, lang: v.lang, language: (v.lang || '').split('-')[0].toLowerCase(), label: v.lang, network: !v.localService, quality: 300, notInstalled: false }));
+}
+async function ttsVoices() {
+  if (Speech) { await ttsInit(); return (await Speech.getVoices()).voices || []; }
+  let v = webVoices();
+  if (!v.length && 'speechSynthesis' in window) { await new Promise((r) => { speechSynthesis.onvoiceschanged = r; setTimeout(r, 1200); }); v = webVoices(); }
+  return v;
+}
+const LANG_RU = { ru: 'Русский', en: 'Английский', uz: 'Узбекский', kk: 'Казахский', ky: 'Киргизский', tg: 'Таджикский', tr: 'Турецкий', de: 'Немецкий', fr: 'Французский', es: 'Испанский', it: 'Итальянский', uk: 'Украинский', ar: 'Арабский', zh: 'Китайский', ja: 'Японский', ko: 'Корейский' };
+function detectLang(t) {
+  if (/[ўқғҳ]/i.test(t)) return 'uz';
+  if (/[а-яё]/i.test(t)) return 'ru';
+  if (/\b(va|bilan|uchun|emas|ham|bu|bo['ʻ‘’]lib|qilib)\b/i.test(t) && /(o['ʻ‘’]|g['ʻ‘’]|q)/i.test(t)) return 'uz';
+  return 'en';
+}
+function applyDict(t) {
+  for (const line of (RP.ttsDict || '').split('\n')) {
+    const m = line.match(/^\s*(.+?)\s*=\s*(.*?)\s*$/); if (!m || !m[1]) continue;
+    const re = new RegExp(`(?<![\\p{L}\\d])${m[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\d])`, 'giu');
+    t = t.replace(re, m[2]);
+  }
+  return t;
+}
 async function speak(text) {
-  const eng = await ttsEngine();
-  if (eng) { await eng.speak({ text, lang: langOf(text), rate: RP.rate, pitch: 1, volume: 1, category: 'playback', queueStrategy: 0 }); return; }
+  const lang = RP.ttsLang === 'auto' ? detectLang(text) : RP.ttsLang;
+  const voice = RP.ttsVoices[lang] || '';
+  text = applyDict(text);
+  if (Speech) {
+    await ttsInit();
+    try { return await Speech.speak({ text, lang, voice, rate: RP.rate, pitch: RP.pitch, id: 'u' + Date.now() + Math.random() }); }
+    catch (e) { if (/NO_LANG/.test(e.message)) throw new Error(`нет голоса для языка «${LANG_RU[lang] || lang}». Откройте «⚙ Голос» → «Добавить язык/голос»`); throw e; }
+  }
   if (!('speechSynthesis' in window)) throw new Error('чтение вслух не поддерживается на этом устройстве');
-  await new Promise((res, rej) => { const u = new SpeechSynthesisUtterance(text); u.lang = langOf(text); u.rate = RP.rate; u.onend = res; u.onerror = (e) => (e.error === 'interrupted' || e.error === 'canceled' ? res() : rej(new Error(e.error))); speechSynthesis.speak(u); });
+  await new Promise((res, rej) => {
+    const u = new SpeechSynthesisUtterance(text); u.lang = lang; u.rate = RP.rate; u.pitch = RP.pitch;
+    const v = speechSynthesis.getVoices().find((x) => x.voiceURI === voice); if (v) u.voice = v;
+    u.onend = res; u.onerror = (e) => (e.error === 'interrupted' || e.error === 'canceled' ? res() : rej(new Error(e.error)));
+    speechSynthesis.speak(u);
+  });
 }
+async function haltSpeech() { try { if (Speech) await Speech.stop(); else if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch (e) { /* */ } }
 function ttsChunks() { // абзацы, начиная с текущего места
   if (doc.type === 'rich') { const bl = readerBlocks().filter((b) => b.tagName !== 'IMG' && b.tagName !== 'TR'); const p = getPos(); const all = readerBlocks(); const from = p?.idx != null ? bl.indexOf(all[p.idx]) : 0; return bl.slice(Math.max(0, from)).map((el) => ({ el, text: el.innerText.trim() })).filter((x) => x.text); }
   if (doc.type === 'txt') { const ta = scroller(); const paras = doc.text.split(/\n\s*\n|\n/); const start = Math.floor((ta.scrollTop / Math.max(1, ta.scrollHeight)) * paras.length); return paras.slice(start).map((t) => ({ text: t.trim() })).filter((x) => x.text); }
+  if (doc.type === 'pdf') { const p = getPos(); const c = []; for (let i = (p?.page || 0) + 1; i <= doc.pdf.numPages; i++) c.push({ page: i }); return c; }
   return null;
 }
+function ttsBarLabel() { $('ttsRate').textContent = RP.rate.toFixed(1) + '×'; }
 async function startTts() {
   stopAuto();
-  let chunks = ttsChunks();
-  if (doc.type === 'pdf') { const p = getPos(); chunks = []; for (let i = (p?.page || 0) + 1; i <= doc.pdf.numPages; i++) chunks.push({ page: i }); }
+  const chunks = ttsChunks();
   if (!chunks || !chunks.length) return toast('Нечего читать');
-  ttsOn = true; $('ttsbar').classList.remove('hidden'); $('ttsRate').textContent = RP.rate.toFixed(1) + '×';
+  ttsOn = true; $('ttsbar').classList.remove('hidden'); ttsBarLabel();
+  clearTimeout(ttsSleepTimer);
+  if (RP.ttsSleep) ttsSleepTimer = setTimeout(() => { if (ttsOn) { toast('Таймер сна: чтение остановлено'); stopTts(); } }, RP.ttsSleep * 60000);
+  let i = 0;
   try {
-    for (const ch of chunks) {
-      if (!ttsOn) break;
+    while (ttsOn && i < chunks.length) {
+      const ch = chunks[i]; ttsJump = null;
       let text = ch.text;
-      if (ch.page) { const tc = await (await doc.pdf.getPage(ch.page)).getTextContent(); text = tc.items.map((i) => i.str + (i.hasEOL ? '\n' : '')).join('').trim(); restorePos({ page: ch.page - 1 }); }
+      if (ch.page) { const tc = await (await doc.pdf.getPage(ch.page)).getTextContent(); text = tc.items.map((x) => x.str + (x.hasEOL ? '\n' : '')).join('').trim(); restorePos({ page: ch.page - 1 }); }
       if (ch.el) { document.querySelectorAll('.tts-cur').forEach((x) => x.classList.remove('tts-cur')); ch.el.classList.add('tts-cur'); ch.el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
-      for (const part of (text || '').match(/[\s\S]{1,3500}(?=\s|$)|[\s\S]{1,3500}/g) || []) { if (!ttsOn) break; await speak(part); }
+      for (const part of (text || '').match(/[\s\S]{1,3500}(?=\s|$)|[\s\S]{1,3500}/g) || []) { if (!ttsOn || ttsJump != null) break; await speak(part); }
+      i = ttsJump != null ? Math.max(0, Math.min(chunks.length - 1, i + ttsJump)) : i + 1;
     }
-  } catch (e) { toast('Чтение вслух: ' + e.message); }
+  } catch (e) { if (ttsOn) toast('Чтение вслух: ' + e.message); }
   stopTts();
 }
 async function stopTts() {
+  clearTimeout(ttsSleepTimer);
   if (!ttsOn) return; ttsOn = false; $('ttsbar').classList.add('hidden');
   document.querySelectorAll('.tts-cur').forEach((x) => x.classList.remove('tts-cur'));
-  const eng = await ttsEngine(); try { if (eng) await eng.stop(); else if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch (e) { /* */ }
+  await haltSpeech();
 }
+function ttsSkip(d) { if (!ttsOn) return; ttsJump = d; haltSpeech(); }
 $('ttsStop').onclick = stopTts;
-$('ttsSlow').onclick = () => { RP.rate = Math.max(0.5, Math.round((RP.rate - 0.1) * 10) / 10); saveRP(); $('ttsRate').textContent = RP.rate.toFixed(1) + '×'; };
-$('ttsFast').onclick = () => { RP.rate = Math.min(2.5, Math.round((RP.rate + 0.1) * 10) / 10); saveRP(); $('ttsRate').textContent = RP.rate.toFixed(1) + '×'; };
+$('ttsPrev').onclick = () => ttsSkip(-1);
+$('ttsNext').onclick = () => ttsSkip(1);
+$('ttsSet').onclick = () => ttsSettings().catch(fail);
+$('ttsSlow').onclick = () => { RP.rate = Math.max(0.3, Math.round((RP.rate - 0.1) * 10) / 10); saveRP(); ttsBarLabel(); ttsSkip(0); };
+$('ttsFast').onclick = () => { RP.rate = Math.min(3, Math.round((RP.rate + 0.1) * 10) / 10); saveRP(); ttsBarLabel(); ttsSkip(0); };
+
+// окно «Голос и чтение вслух» — как в @Voice Aloud Reader
+let ttsCfgLang = null;
+async function ttsSettings() {
+  busy(true, 'Загружаю голоса…');
+  let voices = [];
+  try { voices = await ttsVoices(); } finally { busy(false); }
+  const box = $('sheetItems'); $('sheetTitle').textContent = '🔊 Голос и чтение вслух'; box.innerHTML = '';
+  const row = (label, html) => { const d = document.createElement('div'); d.className = 'rs-row'; d.innerHTML = `<div class="rs-l">${label}</div><div class="rs-c">${html}</div>`; box.appendChild(d); return d; };
+  const langs = [...new Set(voices.map((v) => v.language))].sort((a, b) => (a === 'ru' ? -1 : b === 'ru' ? 1 : a === 'uz' ? -1 : b === 'uz' ? 1 : a === 'en' ? -1 : b === 'en' ? 1 : (LANG_RU[a] || a).localeCompare(LANG_RU[b] || b)));
+  const lname = (l) => LANG_RU[l] || voices.find((v) => v.language === l)?.label?.split(/[ (]/)[0] || l;
+  if (!ttsCfgLang || !langs.includes(ttsCfgLang)) ttsCfgLang = doc && isReadable() ? detectLang((getSelection().toString() || document.querySelector('.tts-cur')?.innerText || $('content').innerText || '').slice(0, 3000)) : 'ru';
+  if (!langs.includes(ttsCfgLang)) ttsCfgLang = langs[0] || 'ru';
+  if (Speech && ttsInfo) {
+    const eng = ttsInfo.engines || [];
+    row('Синтезатор речи', `<select id="tsEngine">${eng.map((e) => `<option value="${esc(e.name)}" ${e.name === ttsInfo.engine ? 'selected' : ''}>${esc(e.label)}</option>`).join('') || '<option>не найден</option>'}</select><small>Google, Samsung, RHVoice и другие синтезаторы, установленные на телефоне</small>`);
+  } else row('Синтезатор речи', '<small>В браузере используются его голоса. В приложении на телефоне — Google TTS и другие синтезаторы.</small>');
+  row('Язык текста', `<select id="tsLangMode"><option value="auto">Определять автоматически</option>${langs.map((l) => `<option value="${l}" ${RP.ttsLang === l ? 'selected' : ''}>${esc(lname(l))}</option>`).join('')}</select>`);
+  const list = voices.filter((v) => v.language === ttsCfgLang && (RP.ttsNet || !v.network || v.name === RP.ttsVoices[ttsCfgLang])).sort((a, b) => a.network - b.network || b.quality - a.quality || a.name.localeCompare(b.name));
+  row('Голос для языка', `<select id="tsCfgLang">${langs.map((l) => `<option value="${l}" ${l === ttsCfgLang ? 'selected' : ''}>${esc(lname(l))}</option>`).join('') || '<option>нет голосов</option>'}</select>
+    <select id="tsVoice"><option value="">По умолчанию</option>${list.map((v, i) => `<option value="${esc(v.name)}" ${RP.ttsVoices[ttsCfgLang] === v.name ? 'selected' : ''}>${i + 1}. ${esc(v.name)}${v.network ? ' 🌐' : ''}${v.notInstalled ? ' ⬇ не скачан' : ''}</option>`).join('')}</select>
+    <label class="rs-sw"><input type="checkbox" id="tsNet" ${RP.ttsNet ? 'checked' : ''}> Также показать голоса, требующие интернета 🌐</label>`);
+  row('Скорость речи', `<input type="range" id="tsRate" min="0.3" max="3" step="0.1" value="${RP.rate}"><b class="rs-v" id="tsRateV">${RP.rate.toFixed(1)}×</b>`);
+  row('Тон голоса', `<input type="range" id="tsPitch" min="0.5" max="2" step="0.05" value="${RP.pitch}"><b class="rs-v" id="tsPitchV">${RP.pitch.toFixed(2)}</b>`);
+  row('Таймер сна', `<select id="tsSleep">${[[0, 'Выключен'], [10, '10 минут'], [15, '15 минут'], [30, '30 минут'], [45, '45 минут'], [60, '1 час'], [90, '1,5 часа'], [120, '2 часа']].map(([v, n]) => `<option value="${v}" ${+RP.ttsSleep === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`);
+  const btns = document.createElement('div'); btns.className = 'ts-btns';
+  btns.innerHTML = `<button id="tsTest">▶ Проверить голос</button>${Speech ? '<button id="tsInstall">➕ Добавить язык/голос</button><button id="tsSys">⚙ Настройки синтезатора речи</button>' : ''}<button id="tsDict">🗣 Произношение</button>`;
+  box.appendChild(btns);
+  const rerender = () => ttsSettings().catch(fail);
+  const applyNow = () => { saveRP(); ttsSkip(0); };
+  $('tsEngine') && ($('tsEngine').onchange = async (e) => { RP.ttsEngine = e.target.value; RP.ttsVoices = {}; saveRP(); ttsReady = null; await stopTts(); rerender(); });
+  $('tsLangMode').onchange = (e) => { RP.ttsLang = e.target.value; if (e.target.value !== 'auto') ttsCfgLang = e.target.value; applyNow(); rerender(); };
+  $('tsCfgLang').onchange = (e) => { ttsCfgLang = e.target.value; rerender(); };
+  $('tsVoice').onchange = (e) => { RP.ttsVoices = { ...RP.ttsVoices, [ttsCfgLang]: e.target.value }; applyNow(); };
+  $('tsNet').onchange = (e) => { RP.ttsNet = e.target.checked; saveRP(); rerender(); };
+  $('tsRate').oninput = (e) => { RP.rate = +e.target.value; $('tsRateV').textContent = RP.rate.toFixed(1) + '×'; ttsBarLabel(); saveRP(); };
+  $('tsRate').onchange = applyNow;
+  $('tsPitch').oninput = (e) => { RP.pitch = +e.target.value; $('tsPitchV').textContent = RP.pitch.toFixed(2); saveRP(); };
+  $('tsPitch').onchange = applyNow;
+  $('tsSleep').onchange = (e) => { RP.ttsSleep = +e.target.value; saveRP(); if (ttsOn) { clearTimeout(ttsSleepTimer); if (RP.ttsSleep) ttsSleepTimer = setTimeout(() => { toast('Таймер сна: чтение остановлено'); stopTts(); }, RP.ttsSleep * 60000); } toast(RP.ttsSleep ? `Чтение остановится через ${RP.ttsSleep} мин.` : 'Таймер сна выключен'); };
+  $('tsTest').onclick = async () => {
+    const sample = { ru: 'Здравствуйте! Так звучит выбранный голос.', uz: 'Assalomu alaykum! Tanlangan ovoz shunday eshitiladi.', en: 'Hello! This is how the selected voice sounds.' }[ttsCfgLang] || 'Hello! 1, 2, 3.';
+    const keep = RP.ttsLang; RP.ttsLang = ttsCfgLang; try { await haltSpeech(); await speak(sample); } catch (e) { toast(e.message); } finally { RP.ttsLang = keep; }
+  };
+  $('tsInstall') && ($('tsInstall').onclick = () => Speech.openInstall().catch((e) => toast(e.message)));
+  $('tsSys') && ($('tsSys').onclick = () => Speech.openSettings().catch((e) => toast(e.message)));
+  $('tsDict').onclick = ttsDictEditor;
+  $('sheet').classList.remove('hidden');
+}
+function ttsDictEditor() {
+  const box = $('sheetItems'); $('sheetTitle').textContent = '🗣 Произношение'; box.innerHTML = '';
+  box.innerHTML = `<p class="about-sub" style="margin:0 4px 8px">Каждая строка: <b>как написано = как читать</b>. Например:<br>ООО = о-о-о<br>т.е. = то есть<br>Lo Pro = ло про</p>
+    <textarea id="tsDictText" class="ts-dict" placeholder="слово = произношение">${esc(RP.ttsDict || '')}</textarea>
+    <div class="ts-btns"><button id="tsDictSave">💾 Сохранить</button><button id="tsDictBack">← Назад к голосу</button></div>`;
+  $('tsDictSave').onclick = () => { RP.ttsDict = $('tsDictText').value; saveRP(); toast('Произношение сохранено'); ttsSkip(0); };
+  $('tsDictBack').onclick = () => { RP.ttsDict = $('tsDictText').value; saveRP(); ttsSettings().catch(fail); };
+}
 
 $('rToc').onclick = () => readerToc().catch(fail);
 $('rMarks').onclick = () => readerBookmarks().catch(fail);
@@ -1541,22 +1652,45 @@ $('rFind').onclick = () => { if (doc.type === 'rich') { W.find(); } else toast('
 
 // ---------- «Недавние» на главном экране ----------
 const relDate = (t) => { const d = (Date.now() - t) / 864e5; return d < 1 ? 'сегодня' : d < 2 ? 'вчера' : d < 7 ? `${Math.floor(d)} дн. назад` : new Date(t).toLocaleDateString('ru-RU'); };
-async function renderRecent() {
+const isBookType = (t) => ['rich', 'txt', 'pdf'].includes(t);
+async function openFromHistory(m) {
+  if (m.noCopy) { toast('Файл слишком большой для истории — откройте его снова'); return $('fileInput').click(); }
+  try { busy(true, 'Открываю…'); const f = await library.getFile(m.id); if (!f) throw new Error('файл не найден в истории'); stack.length = 0; $('history').classList.add('hidden'); await openFile(f); } catch (err) { fail(err); }
+}
+async function renderRecent() { // главный экран: компактно — «Продолжить» и кнопка «История»
   const all = await library.list();
-  const box = $('recent'); box.classList.toggle('hidden', !all.length);
-  const list = $('recentList'); list.innerHTML = '';
-  for (const m of all.slice(0, 30)) {
+  const last = all.find((m) => isBookType(m.type)) || all[0];
+  $('continueBtn').classList.toggle('hidden', !last); $('historyBtn').classList.toggle('hidden', !all.length);
+  $('histCount').textContent = all.length || '';
+  if (last) {
+    const pct = Math.round((last.progress || 0) * 100);
+    $('contIc').textContent = ICON[(EXT[extOf(last.name)] || [])[0]] || '📎';
+    $('contTitle').textContent = last.title || last.name; $('contBar').style.width = pct + '%'; $('contPct').textContent = isBookType(last.type) ? pct + '%' : '';
+    $('continueBtn').onclick = () => openFromHistory(last);
+  }
+  if (!$('history').classList.contains('hidden')) renderHistory(all);
+}
+async function renderHistory(all) {
+  all ||= await library.list();
+  $('histTitle').textContent = `История чтения (${all.length})`;
+  const list = $('recentList'); list.innerHTML = all.length ? '' : '<div class="muted" style="padding:16px">История пуста</div>';
+  for (const m of all) {
     const ext = extOf(m.name);
     const b = document.createElement('div'); b.className = 'rec';
     const pct = Math.round((m.progress || 0) * 100);
-    b.innerHTML = `<span class="ic">${ICON[(EXT[ext] || [])[0]] || '📎'}</span><span class="fn"><b>${esc(m.title || m.name)}</b>${m.author ? `<small>${esc(m.author)}</small>` : ''}<small>${esc(ext.toUpperCase())} · ${relDate(m.openedAt)}${m.bookmarks?.length ? ` · 🔖${m.bookmarks.length}` : ''}</small>${['rich', 'txt', 'pdf'].includes(m.type) ? `<span class="bar"><i style="width:${pct}%"></i></span>` : ''}</span><span class="pct">${['rich', 'txt', 'pdf'].includes(m.type) ? pct + '%' : ''}</span><button class="x" title="Убрать из истории">✕</button>`;
+    b.innerHTML = `<span class="ic">${ICON[(EXT[ext] || [])[0]] || '📎'}</span><span class="fn"><b>${esc(m.title || m.name)}</b>${m.author ? `<small>${esc(m.author)}</small>` : ''}<small>${esc(ext.toUpperCase())} · ${relDate(m.openedAt)}${m.bookmarks?.length ? ` · 🔖${m.bookmarks.length}` : ''}</small>${isBookType(m.type) ? `<span class="bar"><i style="width:${pct}%"></i></span>` : ''}</span><span class="pct">${isBookType(m.type) ? pct + '%' : ''}</span><button class="x" title="Убрать из истории">✕</button>`;
     b.onclick = async (e) => {
-      if (e.target.classList.contains('x')) { await library.forget(m.id); renderRecent(); return; }
-      if (m.noCopy) { toast('Файл слишком большой для истории — откройте его снова'); return $('fileInput').click(); }
-      try { busy(true, 'Открываю…'); const f = await library.getFile(m.id); if (!f) throw new Error('файл не найден в истории'); stack.length = 0; await openFile(f); } catch (err) { fail(err); }
+      if (e.target.classList.contains('x')) { await library.forget(m.id); renderRecent(); renderHistory(); return; }
+      openFromHistory(m);
     };
     list.appendChild(b);
   }
 }
-$('recentClear').onclick = async () => { if (!confirm('Очистить историю чтения? Сами файлы на телефоне не удалятся.')) return; await library.clearAll(); renderRecent(); };
+function showHistory() {
+  $('home').classList.add('hidden'); $('viewer').classList.add('hidden'); $('about').classList.add('hidden'); $('merge').classList.add('hidden');
+  $('history').classList.remove('hidden'); $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden');
+  $('title').textContent = 'История'; renderHistory();
+}
+$('historyBtn').onclick = showHistory;
+$('recentClear').onclick = async () => { if (!confirm('Очистить историю чтения? Сами файлы на телефоне не удалятся.')) return; await library.clearAll(); renderRecent(); renderHistory(); };
 renderRecent();

@@ -10,9 +10,5 @@
 	{
 		"pkg": "@capacitor/share",
 		"classpath": "com.capacitorjs.plugins.share.SharePlugin"
-	},
-	{
-		"pkg": "@capacitor-community/text-to-speech",
-		"classpath": "com.getcapacitor.community.tts.TextToSpeechPlugin"
 	}
 ]

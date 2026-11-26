@@ -24,10 +24,10 @@
     <input id="fileInput" type="file" hidden>
     📂 Открыть файл
   </label>
-  <section id="recent" class="hidden">
-    <div class="rec-head"><span>🕘 Недавние</span><button id="recentClear">Очистить</button></div>
-    <div id="recentList"></div>
-  </section>
+  <div class="home-row">
+    <button id="continueBtn" class="continue hidden"><span class="ic" id="contIc">📖</span><span class="fn"><small>Продолжить чтение</small><b id="contTitle"></b><span class="bar"><i id="contBar"></i></span></span><span class="pct" id="contPct"></span></button>
+    <button id="historyBtn" class="hist-btn hidden">🕘<small>История</small><i id="histCount"></i></button>
+  </div>
   <div class="grid2">
     <button id="newDocBtn" class="tile"><span>📘</span>Новый документ</button>
     <button id="newSheetBtn" class="tile"><span>📗</span>Новая таблица</button>
@@ -44,11 +44,11 @@
   <div class="about-head">
     <div class="logo">📄</div>
     <h1>Lo Pro Документ</h1>
-    <div class="ver" id="aboutVer">Версия 1.7</div>
+    <div class="ver" id="aboutVer">Версия 1.8</div>
   </div>
   <div class="about-card">
     <div class="row"><span>Разработчик</span><b>Lo Pro</b></div>
-    <div class="row"><span>Версия</span><b id="aboutVer2">1.7</b></div>
+    <div class="row"><span>Версия</span><b id="aboutVer2">1.8</b></div>
     <div class="row"><span>Платформа</span><b>Android</b></div>
   </div>
   <div class="about-card text">
@@ -60,6 +60,12 @@
   <p class="about-sub">Lo Pro Документ использует следующие компоненты. Нажмите на название, чтобы прочитать лицензию.</p>
   <div id="licList" class="about-card list"><div class="muted" style="padding:12px">Загрузка…</div></div>
   <p class="about-sub">Распаковка RAR основана на исходном коде UnRAR © Alexander L. Roshal. Код UnRAR не может использоваться для создания архиватора, совместимого с RAR (WinRAR), и для воссоздания алгоритма сжатия RAR. Приложение только распаковывает RAR-архивы.</p>
+</main>
+
+<main id="history" class="hidden">
+  <div class="rec-head"><span id="histTitle">История чтения</span><button id="recentClear">🗑 Очистить</button></div>
+  <div id="recentList"></div>
+  <p class="about-sub">Здесь сохраняются открытые файлы и место, где вы остановились. Нажмите на файл, чтобы продолжить.</p>
 </main>
 
 <main id="merge" class="hidden">
@@ -179,7 +185,7 @@
   <div id="content"></div>
   <div id="wordStatus" class="hidden"></div>
   <div id="autobar" class="floatbar hidden"><span>⏬ Автопрокрутка</span><button id="autoSlow">−</button><b id="autoSpeed">40</b><button id="autoFast">+</button><button id="autoStop">■</button></div>
-  <div id="ttsbar" class="floatbar hidden"><span>🔊 Чтение</span><button id="ttsSlow">−</button><b id="ttsRate">1.0×</b><button id="ttsFast">+</button><button id="ttsStop">■</button></div>
+  <div id="ttsbar" class="floatbar hidden"><button id="ttsPrev" title="Предыдущий абзац">⏮</button><button id="ttsSlow">−</button><b id="ttsRate">1.0×</b><button id="ttsFast">+</button><button id="ttsNext" title="Следующий абзац">⏭</button><button id="ttsSet" title="Голос">⚙</button><button id="ttsStop">■</button></div>
   <div id="readbar" class="hidden">
     <div class="rb-prog"><input id="rProgress" type="range" min="0" max="1000" value="0"><span id="rPct">0%</span></div>
     <div class="rb-btns">

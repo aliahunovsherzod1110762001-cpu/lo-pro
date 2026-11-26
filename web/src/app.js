@@ -1014,7 +1014,7 @@ function rowsToHtmlTable(rows) {
   return '<table>' + rows.map((r) => '<tr>' + Array.from({ length: n }, (_, j) => `<td>${esc(r[j] ?? '')}</td>`).join('') + '</tr>').join('') + '</table>';
 }
 const textToHtml = (t) => String(t).split(/\n\s*\n/).map((p) => p.trim() ? `<p>${esc(p.trim()).replace(/\n/g, '<br>')}</p>` : '').join('');
-async function pdfToText() {
+async function pdfRawText() {
   const parts = [];
   for (let i = 1; i <= doc.pdf.numPages; i++) {
     const tc = await (await doc.pdf.getPage(i)).getTextContent();
@@ -1022,6 +1022,29 @@ async function pdfToText() {
     parts.push(s.trim());
   }
   return parts.join('\n\n');
+}
+const hasText = (t) => t.replace(/\s/g, '').length >= 10;
+async function pdfPageCanvas(i, scale = 2) {
+  const page = await doc.pdf.getPage(i); const vp = page.getViewport({ scale });
+  const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height;
+  const c = cv.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
+  await page.render({ canvasContext: c, viewport: vp }).promise; return cv;
+}
+// В PDF нет текста (скан или страницы-картинки) — распознаём
+async function pdfToText() {
+  const t = await pdfRawText(); if (hasText(t)) return t;
+  if (doc.ocrText) return doc.ocrText;
+  const parts = [];
+  for (let i = 1; i <= doc.pdf.numPages; i++) {
+    busy(true, `В PDF нет текста — распознаю страницу ${i} из ${doc.pdf.numPages} (нужен интернет)…`);
+    parts.push((await ocrImage(await pdfPageCanvas(i))).trim());
+  }
+  return (doc.ocrText = parts.join('\n\n'));
+}
+async function pdfPagesHtml() {
+  let h = '';
+  for (let i = 1; i <= doc.pdf.numPages; i++) { busy(true, `Переношу страницу ${i} из ${doc.pdf.numPages}…`); h += `<p><img src="${(await pdfPageCanvas(i)).toDataURL('image/jpeg', 0.9)}" style="width:100%;height:auto"></p>`; }
+  return h;
 }
 async function ocrImage(src) {
   const { createWorker } = await import('tesseract.js');
@@ -1067,23 +1090,43 @@ function isBlankRow(ctx, y, w) {
   for (let i = 0; i < d.length; i += 16) if (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245) return false;
   return true;
 }
+// Широкие таблицы не сжимаем до нечитаемого размера: делим по столбцам на несколько страниц (как Excel)
+function colCuts(ctx, W, H, maxW) {
+  const cuts = [0];
+  const darkCol = (x) => { const d = ctx.getImageData(x, 0, 1, H).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 200 || d[i + 1] < 200 || d[i + 2] < 200) n++; return n / H; };
+  while (W - cuts[cuts.length - 1] > maxW) {
+    const s = cuts[cuts.length - 1], lim = s + maxW;
+    let cut = 0, blank = 0;
+    for (let x = lim; x > s + maxW * 0.4; x -= 1) { const f = darkCol(x); if (f > 0.5) { cut = x + 1; break; } if (!blank && f === 0) blank = x; }
+    cuts.push(cut || blank || lim);
+  }
+  cuts.push(W);
+  return cuts;
+}
 async function canvasToPdf(canvas) {
   const { jsPDF } = await import('jspdf');
+  const MAXW = 1500 * 2; // не мельче ~75% от натурального размера (html2canvas рисует с scale 2)
   const land = canvas.width > 794 * 2 * 1.3; // широкое содержимое (таблицы) — альбомная страница
   const [PW, PH] = land ? [297, 210] : [210, 297];
   const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: land ? 'landscape' : 'portrait' });
-  const pageH = Math.floor(canvas.width * PH / PW);
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const cuts = canvas.width > MAXW ? colCuts(ctx, canvas.width, canvas.height, MAXW - 48) : [0, canvas.width];
+  const pageW = Math.min(canvas.width, MAXW);
+  const pageH = Math.floor(pageW * PH / PW);
   let y = 0, first = true;
   while (y < canvas.height - 2) {
     let end = Math.min(y + pageH, canvas.height);
     if (end < canvas.height) for (let k = 0; k < pageH * 0.2; k++) if (isBlankRow(ctx, end - k, canvas.width)) { end -= k; break; }
-    const part = document.createElement('canvas'); part.width = canvas.width; part.height = pageH;
-    const pc = part.getContext('2d'); pc.fillStyle = '#fff'; pc.fillRect(0, 0, part.width, part.height);
-    pc.drawImage(canvas, 0, y, canvas.width, end - y, 0, 0, canvas.width, end - y);
-    if (!first) pdf.addPage();
-    pdf.addImage(part.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, PW, PH);
-    first = false; y = end;
+    for (let c = 0; c + 1 < cuts.length; c++) {
+      const x0 = cuts[c], w = cuts[c + 1] - x0;
+      const part = document.createElement('canvas'); part.width = pageW; part.height = pageH;
+      const pc = part.getContext('2d'); pc.fillStyle = '#fff'; pc.fillRect(0, 0, part.width, part.height);
+      pc.drawImage(canvas, x0, y, w, end - y, c ? 24 : 0, 0, w, end - y);
+      if (!first) pdf.addPage();
+      pdf.addImage(part.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, PW, PH);
+      first = false;
+    }
+    y = end;
   }
   return pdf.output('blob');
 }
@@ -1112,6 +1155,12 @@ const act = {
   },
   async toTxt() { busy(true, 'Извлекаю текст…'); const t = await getText(); busy(false); await saveBlob(textBlob(t), doc.base + '.txt'); },
   async toDocx() {
+    if (doc.type === 'pdf' && !hasText(await pdfRawText())) { // PDF из картинок: как вставить?
+      return sheetMenu('В этом PDF нет текста (страницы — картинки)', [
+        { icon: '🖼️', label: 'Перенести страницы как картинки', hint: 'выглядит как оригинал, текст не изменить', fn: async () => { const b = await buildDocx({ html: await pdfPagesHtml() }); busy(false); await saveBlob(b, doc.base + '.docx'); } },
+        { icon: '🔤', label: 'Распознать текст', hint: 'можно редактировать, нужен интернет', fn: async () => { const b = await buildDocx({ html: textToHtml(await pdfToText()) }); busy(false); await saveBlob(b, doc.base + '.docx'); } },
+      ]);
+    }
     busy(true, 'Создаю Word…');
     const blob = doc.type === 'rich' && doc.pages && doc.pages.isConnected ? await buildDocxFromDom(doc.pages) : doc.type === 'rich' || doc.type === 'xlsx' ? await buildDocx({ html: await getHtml() }) : doc.type === 'txt' ? await buildDocx({ text: doc.text }) : await buildDocx({ html: await getHtml(true) });
     busy(false); await saveBlob(blob, doc.base + '.docx');

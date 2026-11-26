@@ -10,6 +10,7 @@ import { renderDocx, makePages, setEditable, stats as wordStats, semanticHtml, b
 const buildDocx = ({ html, text }) => docxFromHtml(html != null ? html : textToPagesHtml(text));
 import { cellCss, mergeMap, sheetHtml, sheetToWs as sheetToWsStyled, domTableToSheet, insertRow, deleteRow, insertCol, deleteCol, ptToPx } from './sheet.js';
 import { pdfToSheet } from './pdftable.js';
+import { htmlToTextPdf } from './textpdf.js';
 import { readXlsxStyles } from './xlsxstyles.js';
 import * as library from './library.js';
 
@@ -17,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '1.9';
+const APP_VERSION = '2.0';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -525,7 +526,7 @@ async function addFileToPdf(out, file, PDFDocument) {
   else {
     const saved = doc; let html;
     doc = d; try { html = await getHtml(); } finally { doc = saved; }
-    pdfBytes = new Uint8Array(await (await canvasToPdf(await htmlToCanvas(html))).arrayBuffer());
+    pdfBytes = new Uint8Array(await (await htmlToPdf(html)).arrayBuffer());
   }
   try {
     const src = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
@@ -979,26 +980,107 @@ let wsTimer;
 function updateWordStatus() { if (!doc?.pages || doc.type !== 'rich') return; const st = wordStats(doc.pages); $('wordStatus').textContent = `Страниц: ${st.pages} · Слов: ${st.words} · Знаков: ${st.chars}`; }
 function scheduleWordStatus() { clearTimeout(wsTimer); wsTimer = setTimeout(updateWordStatus, 500); }
 // PDF из страниц Word — как они выглядят на экране
-async function pagesToPdf(wrapper) {
-  const html2canvas = (await import('html2canvas')).default;
-  const { jsPDF } = await import('jspdf');
-  const wasReflow = wrapper.classList.contains('reflow'); const z = wrapper.style.zoom; const ed = wrapper.classList.contains('editing');
-  wrapper.classList.remove('reflow', 'editing'); wrapper.style.zoom = '';
-  let pdf = null;
-  try {
-    for (const sec of wrapper.querySelectorAll('section.docx')) {
-      const Wpt = parseFloat(sec.style.width) || 595.3, Hpt = parseFloat(sec.style.minHeight) || 841.9;
-      const cv = await html2canvas(sec, { scale: 2, backgroundColor: '#ffffff' });
-      const pageHpx = Math.round(cv.width * Hpt / Wpt);
-      for (let y = 0; y < cv.height - 4; y += pageHpx) {
-        const part = document.createElement('canvas'); part.width = cv.width; part.height = pageHpx;
-        const c = part.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, part.width, part.height); c.drawImage(cv, 0, -y);
-        const orient = Wpt > Hpt ? 'landscape' : 'portrait';
-        if (!pdf) pdf = new jsPDF({ unit: 'pt', format: [Wpt, Hpt], orientation: orient }); else pdf.addPage([Wpt, Hpt], orient);
-        pdf.addImage(part.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, Wpt, Hpt);
+// ---------- PDF из документа: рисуем по частям (телефон не умеет огромные картинки — иначе страницы пустые) ----------
+const darkFrac = (ctx, y, w) => { const d = ctx.getImageData(0, y, w, 1).data; let n = 0, k = 0; for (let i = 0; i < d.length; i += 16) { k++; if (d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11 < 170) n++; } return n / Math.max(1, k); };
+function findCut(ctx, w, maxH) { // граница страницы: пустая строка между строками текста или линия таблицы
+  for (let k = 0; k < maxH * 0.3; k++) { const y = maxH - k; if (isBlankRow(ctx, y, w)) return y; if (darkFrac(ctx, y, w) > 0.55) return y + 1; }
+  return maxH;
+}
+function subCanvas(src, y, h) { const c = document.createElement('canvas'); c.width = src.width; c.height = Math.max(1, h); if (h > 0) c.getContext('2d').drawImage(src, 0, y, src.width, h, 0, 0, src.width, h); return c; }
+// собирает полосы в страницы высотой CH и отдаёт их в emit
+function makePager(CH, emit) {
+  let buf = null;
+  return {
+    async push(cv) {
+      if (!buf) buf = cv; else { const nb = document.createElement('canvas'); nb.width = buf.width; nb.height = buf.height + cv.height; const g = nb.getContext('2d'); g.drawImage(buf, 0, 0); g.drawImage(cv, 0, buf.height); buf = nb; }
+      while (buf.height > CH) {
+        const ctx = buf.getContext('2d', { willReadFrequently: true });
+        let cut = findCut(ctx, buf.width, CH); if (cut < CH * 0.5) cut = CH;
+        await emit(subCanvas(buf, 0, cut));
+        let st = cut; while (st < buf.height - 1 && st - cut < 60 && isBlankRow(ctx, st, buf.width)) st++; // без пустоты в начале страницы
+        buf = subCanvas(buf, st, buf.height - st);
       }
+    },
+    async end() {
+      if (!buf || buf.height < 4) return;
+      const ctx = buf.getContext('2d', { willReadFrequently: true });
+      let last = buf.height - 1; while (last > 0 && isBlankRow(ctx, last, buf.width)) last--;
+      if (last > 2) await emit(subCanvas(buf, 0, last + 2));
+    },
+  };
+}
+async function sliceRender(el, scale, y0, y1, onSlice, label) {
+  const html2canvas = (await import('html2canvas')).default;
+  const SL = 1800;
+  for (let y = y0; y < y1; y += SL) {
+    if (label) busy(true, `${label}… ${Math.min(99, Math.round(((y - y0) / Math.max(1, y1 - y0)) * 100))}%`);
+    const cv = await html2canvas(el, { scale, y, height: Math.min(SL, y1 - y), width: el.offsetWidth, backgroundColor: '#ffffff', logging: false });
+    await onSlice(cv);
+  }
+}
+// страницы Word / книги → PDF с полями на каждой странице
+async function pagesToPdf(wrapper) {
+  const { jsPDF } = await import('jspdf');
+  const c = $('content'); const cCls = c.className;
+  const wasReflow = wrapper.classList.contains('reflow'); const z = wrapper.style.zoom; const ed = wrapper.classList.contains('editing');
+  wrapper.classList.remove('reflow', 'editing'); wrapper.classList.add('printing'); wrapper.style.zoom = '';
+  if (wrapper.closest('#content')) c.className = 'wordview';
+  let pdf = null, n = 0; const SC = 1.6;
+  try {
+    const secs = [...wrapper.querySelectorAll('section.docx')];
+    for (const [si, sec] of secs.entries()) {
+      const Wpt = parseFloat(sec.style.width) || 595.3, Hpt = parseFloat(sec.style.minHeight) || 841.9;
+      const orient = Wpt > Hpt ? 'landscape' : 'portrait';
+      const cs = getComputedStyle(sec); const pT = parseFloat(cs.paddingTop) || 0, pB = parseFloat(cs.paddingBottom) || 0;
+      const W = Math.round(sec.offsetWidth * SC), H = Math.round(W * Hpt / Wpt);
+      const top = sec.getBoundingClientRect().top;
+      let end = pT;
+      for (const ch of sec.children) { const r = ch.getBoundingClientRect(); if (r.height) end = Math.max(end, r.bottom - top); }
+      end = Math.min(sec.scrollHeight, Math.ceil(end + 2));
+      const CH = H - Math.round((pT + pB) * SC);
+      const pager = makePager(CH, async (part) => {
+        const page = document.createElement('canvas'); page.width = W; page.height = H;
+        const g = page.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.drawImage(part, 0, Math.round(pT * SC));
+        if (!pdf) pdf = new jsPDF({ unit: 'pt', format: [Wpt, Hpt], orientation: orient, compress: true }); else pdf.addPage([Wpt, Hpt], orient);
+        pdf.addImage(page.toDataURL('image/jpeg', 0.85), 'JPEG', 0, 0, Wpt, Hpt); n++;
+      });
+      await sliceRender(sec, SC, pT, Math.max(pT + 10, end), (cv) => pager.push(cv), secs.length > 1 ? `Создаю PDF (часть ${si + 1} из ${secs.length})` : 'Создаю PDF');
+      await pager.end();
     }
-  } finally { if (wasReflow) wrapper.classList.add('reflow'); if (ed) wrapper.classList.add('editing'); wrapper.style.zoom = z; }
+  } finally { wrapper.classList.remove('printing'); if (wasReflow) wrapper.classList.add('reflow'); if (ed) wrapper.classList.add('editing'); wrapper.style.zoom = z; c.className = cCls; }
+  if (!pdf) throw new Error('документ пустой');
+  return pdf.output('blob');
+}
+// любой HTML (текст, книга, таблица) → PDF
+async function htmlToPdf(html, meta = {}) {
+  const host = document.createElement('div'); host.className = 'pdf-host'; document.body.appendChild(host);
+  try {
+    if (/<table/i.test(html) && !/<p[ >]/i.test(html.replace(/<table[\s\S]*?<\/table>/gi, ''))) return await tableToPdf(html, host);
+    return await htmlToTextPdf(html, { ...meta, onProgress: (f, pg) => busy(true, `Создаю PDF… страница ${pg} (${Math.round(f * 100)}%)`) });
+  } finally { host.remove(); }
+}
+// таблицы (Excel): широкие делятся по столбцам, длинные — по строкам на границах ячеек
+async function tableToPdf(html, host) {
+  const { jsPDF } = await import('jspdf');
+  host.innerHTML = `<div id="render-box">${html}</div>`; const box = host.firstElementChild;
+  const w = Math.max(794, box.scrollWidth); box.style.width = w + 'px';
+  const SC = 2, MAXW = 1500 * SC;
+  const land = w * SC > 794 * 2 * 1.3; const [PW, PH] = land ? [297, 210] : [210, 297];
+  const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: land ? 'landscape' : 'portrait', compress: true });
+  const fullW = Math.round(w * SC), pageW = Math.min(fullW, MAXW), CH = Math.floor(pageW * PH / PW);
+  let cuts = null, first = true;
+  const pager = makePager(CH, async (part) => {
+    if (!cuts) cuts = fullW > MAXW ? colCuts(part.getContext('2d', { willReadFrequently: true }), part.width, part.height, MAXW - 48) : [0, part.width];
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const pg = document.createElement('canvas'); pg.width = pageW; pg.height = CH;
+      const g = pg.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, pageW, CH);
+      g.drawImage(part, cuts[k], 0, cuts[k + 1] - cuts[k], part.height, k ? 24 : 0, 0, cuts[k + 1] - cuts[k], part.height);
+      if (!first) pdf.addPage(); first = false;
+      pdf.addImage(pg.toDataURL('image/jpeg', 0.9), 'JPEG', 0, 0, PW, PH);
+    }
+  });
+  await sliceRender(box, SC, 0, box.scrollHeight, (cv) => pager.push(cv), 'Создаю PDF');
+  await pager.end();
   return pdf.output('blob');
 }
 
@@ -1036,8 +1118,7 @@ async function pdfToText() {
   if (doc.ocrText) return doc.ocrText;
   const parts = [];
   for (let i = 1; i <= doc.pdf.numPages; i++) {
-    busy(true, `В PDF нет текста — распознаю страницу ${i} из ${doc.pdf.numPages} (нужен интернет)…`);
-    parts.push((await ocrImage(await pdfPageCanvas(i))).trim());
+    parts.push((await ocrImage(await pdfPageCanvas(i), `В PDF нет текста — распознаю страницу ${i} из ${doc.pdf.numPages}`)).trim());
   }
   return (doc.ocrText = parts.join('\n\n'));
 }
@@ -1046,10 +1127,28 @@ async function pdfPagesHtml() {
   for (let i = 1; i <= doc.pdf.numPages; i++) { busy(true, `Переношу страницу ${i} из ${doc.pdf.numPages}…`); h += `<p><img src="${(await pdfPageCanvas(i)).toDataURL('image/jpeg', 0.9)}" style="width:100%;height:auto"></p>`; }
   return h;
 }
-async function ocrImage(src) {
-  const { createWorker } = await import('tesseract.js');
-  const worker = await createWorker(['rus', 'eng'], 1, { logger: (m) => { if (m.status === 'recognizing text') busy(true, `Распознаю текст… ${Math.round(m.progress * 100)}%`); } });
-  try { return (await worker.recognize(src)).data.text; } finally { await worker.terminate(); }
+// Распознавание текста (OCR) — работает без интернета: движок и языки встроены в приложение
+let ocrWorker = null, ocrIdle = null, ocrProgress = null;
+async function getOcr() {
+  clearTimeout(ocrIdle);
+  if (!ocrWorker) ocrWorker = (async () => {
+    const T = await import('tesseract.js'); const createWorker = T.createWorker || T.default?.createWorker;
+    let simd = false; try { simd = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])); } catch (e) { /* */ }
+    const base = new URL('./tess/', location.href).href;
+    return createWorker(['rus', 'eng'], 1, {
+      workerPath: base + 'worker.min.js', corePath: base + (simd ? 'tesseract-core-simd-lstm.wasm.js' : 'tesseract-core-lstm.wasm.js'),
+      langPath: new URL('./tessdata', location.href).href, gzip: false, cacheMethod: 'none', workerBlobURL: false,
+      logger: (m) => { if (m.status === 'recognizing text' && ocrProgress) ocrProgress(m.progress); },
+    });
+  })().catch((e) => { ocrWorker = null; throw new Error('распознавание текста не запустилось: ' + (e?.message || e)); });
+  return ocrWorker;
+}
+function releaseOcrLater() { clearTimeout(ocrIdle); ocrIdle = setTimeout(async () => { const w = ocrWorker; ocrWorker = null; try { (await w)?.terminate(); } catch (e) { /* */ } }, 60000); }
+async function ocrImage(src, label = 'Распознаю текст', quiet = false) {
+  if (!quiet) busy(true, label + '…');
+  const w = await getOcr();
+  ocrProgress = quiet ? null : (p) => busy(true, `${label}… ${Math.round(p * 100)}%`);
+  try { return (await w.recognize(src)).data.text; } finally { ocrProgress = null; releaseOcrLater(); }
 }
 function htmlToText(html) {
   const d = document.createElement('div');
@@ -1062,7 +1161,7 @@ async function getText() {
     case 'rich': return htmlToText(doc.pages && doc.pages.isConnected ? semanticHtml(doc.pages) : doc.html);
     case 'xlsx': return doc.sheets.map((s, i) => (doc.sheets.length > 1 ? `== ${s.name} ==\n` : '') + cleanRows(rowsForExport(i)).map((r) => r.join('\t')).join('\n')).join('\n\n');
     case 'pdf': return pdfToText();
-    case 'image': busy(true, 'Загружаю распознавание (нужен интернет)…'); return ocrImage(doc.url);
+    case 'image': return ocrImage(doc.url);
   }
 }
 async function getHtml(forBook) {
@@ -1149,8 +1248,9 @@ const bookMeta = () => ({ title: doc.meta?.title || doc.base, author: doc.meta?.
 const act = {
   async toPdf() {
     busy(true, 'Создаю PDF…');
-    if (doc.type === 'rich' && doc.pages && doc.pages.isConnected) { const b = await pagesToPdf(doc.pages); busy(false); return saveBlob(b, doc.base + '.pdf'); }
-    const blob = doc.type === 'image' ? await imageToPdf(doc.url) : await canvasToPdf(await htmlToCanvas(await getHtml()));
+    // документ Word — как он выглядит (страницы); книги и тексты — настоящий текстовый PDF
+    if (doc.type === 'rich' && doc.kind === 'docx' && doc.pages && doc.pages.isConnected) { const b = await pagesToPdf(doc.pages); busy(false); return saveBlob(b, doc.base + '.pdf'); }
+    const blob = doc.type === 'image' ? await imageToPdf(doc.url) : await htmlToPdf(await getHtml(doc.type !== 'xlsx'), bookMeta());
     busy(false); await saveBlob(blob, doc.base + '.pdf');
   },
   async toTxt() { busy(true, 'Извлекаю текст…'); const t = await getText(); busy(false); await saveBlob(textBlob(t), doc.base + '.txt'); },
@@ -1158,7 +1258,7 @@ const act = {
     if (doc.type === 'pdf' && !hasText(await pdfRawText())) { // PDF из картинок: как вставить?
       return sheetMenu('В этом PDF нет текста (страницы — картинки)', [
         { icon: '🖼️', label: 'Перенести страницы как картинки', hint: 'выглядит как оригинал, текст не изменить', fn: async () => { const b = await buildDocx({ html: await pdfPagesHtml() }); busy(false); await saveBlob(b, doc.base + '.docx'); } },
-        { icon: '🔤', label: 'Распознать текст', hint: 'можно редактировать, нужен интернет', fn: async () => { const b = await buildDocx({ html: textToHtml(await pdfToText()) }); busy(false); await saveBlob(b, doc.base + '.docx'); } },
+        { icon: '🔤', label: 'Распознать текст', hint: 'текст можно редактировать', fn: async () => { const b = await buildDocx({ html: textToHtml(await pdfToText()) }); busy(false); await saveBlob(b, doc.base + '.docx'); } },
       ]);
     }
     busy(true, 'Создаю Word…');
@@ -1255,7 +1355,7 @@ $('convertBtn').onclick = () => {
     if (K === 'rar') add('🗜️', 'Перепаковать в ZIP', act.repackZip);
     return sheetMenu('Архив «' + doc.name + '»', I);
   }
-  const ocr = T === 'image' ? 'распознавание текста, нужен интернет' : '';
+  const ocr = T === 'image' ? 'распознавание текста' : '';
   if (T !== 'pdf') add('📕', 'В PDF', act.toPdf);
   if (K !== 'docx') add('📘', 'В Word (.docx)', act.toDocx, ocr || (T === 'pdf' ? 'текст из PDF' : ''));
   if (T !== 'txt') add('📄', 'В текст (.txt)', act.toTxt, ocr);
@@ -1610,7 +1710,13 @@ let ttsList = [], ttsI = 0, ttsS = 0, ttsRun = 0, ttsPanel = false;
 async function ttsLoad(ch) {
   if (ch.sents) return ch.sents;
   let text = ch.text;
-  if (ch.page) { const tc = await (await doc.pdf.getPage(ch.page)).getTextContent(); text = tc.items.map((x) => x.str + (x.hasEOL ? '\n' : ' ')).join('').replace(/[ \t]+/g, ' '); }
+  if (ch.page) {
+    const tc = await (await doc.pdf.getPage(ch.page)).getTextContent(); text = tc.items.map((x) => x.str + (x.hasEOL ? '\n' : ' ')).join('').replace(/[ \t]+/g, ' ');
+    if (text.replace(/\s/g, '').length < 3) { // страница-картинка (скан) — распознаём текст, как в @Voice
+      $('tpStatus').textContent = `Распознаю текст на странице ${ch.page}…`;
+      text = (await ocrImage(await pdfPageCanvas(ch.page), '', true)).replace(/-\n(?=\p{Ll})/gu, '').replace(/([^.!?…:\n])\n(?!\n)/g, '$1 ');
+    }
+  }
   ch.sents = splitSentences(text || '');
   return ch.sents;
 }

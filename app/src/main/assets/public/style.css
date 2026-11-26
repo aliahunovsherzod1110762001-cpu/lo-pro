@@ -358,3 +358,7 @@ body.rtheme .tp-ctrl .tp-play{background:color-mix(in srgb,var(--rfg) 75%,var(--
 body.rtheme .tp-l,body.rtheme .tp-status,body.rtheme .tp-ctrl .tp-x{color:color-mix(in srgb,var(--rfg) 70%,var(--rbg))}
 body.rtheme .tp-r input{accent-color:color-mix(in srgb,var(--rfg) 65%,var(--rbg))}
 #content.reader.themed .docx-wrapper.reflow>section.docx .tts-cur{background-color:rgba(255,213,79,.2)!important}
+.pdf-host{position:fixed;left:-10000px;top:0;z-index:-5;pointer-events:none}
+.pdf-host #render-box{position:static}
+.docx-wrapper.printing>section.docx{box-shadow:none!important;background-image:none!important}
+.docx-wrapper.printing .tts-cur{background:none!important;box-shadow:none!important}

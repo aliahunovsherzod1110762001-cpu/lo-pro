@@ -53,7 +53,10 @@ for (const [name, what] of JS) {
 // RAR: движок UnRAR внутри node-unrar-js
 items.push({ group: 'js', name: 'UnRAR (Alexander L. Roshal)', version: '6.1.7', what: 'Распаковка RAR (только чтение)', license: 'UnRAR License', url: 'https://www.rarlab.com/rar_add.htm',
   text: textId(fs.readFileSync('third_party/UNRAR-LICENSE.txt', 'utf8').trim()) });
-items.push({ group: 'js', name: 'Tesseract OCR — языковые данные (rus, eng)', version: '', what: 'Скачиваются при первом распознавании текста', license: 'Apache-2.0', url: 'https://github.com/tesseract-ocr/tessdata', text: textId(APACHE) });
+items.push({ group: 'js', name: 'Tesseract OCR — языковые данные (rus, eng)', version: '', what: 'Встроены в приложение (tessdata_best_int, через @tesseract.js-data)', license: 'Apache-2.0', url: 'https://github.com/tesseract-ocr/tessdata', text: textId(APACHE) });
+
+items.push({ group: 'js', name: 'Liberation Serif (шрифт)', version: '2.1.5', what: 'Шрифт для PDF с русскими буквами', license: 'SIL OFL 1.1', url: 'https://github.com/liberationfonts/liberation-fonts',
+  text: textId(fs.readFileSync('third_party/fonts/OFL.txt', 'utf8').trim()) });
 
 // Нативные компоненты Android
 const capMit = textId(readLicense(path.join(NM, '@capacitor/android')));

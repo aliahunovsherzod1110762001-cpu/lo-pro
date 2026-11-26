@@ -172,3 +172,36 @@ textarea.txt:focus{outline:2px solid var(--blue)}
 .text-input{width:100%;box-sizing:border-box;height:44px;border:1px solid var(--line);border-radius:10px;padding:0 12px;font-size:15px;margin-top:4px}
 .text-input:focus{outline:2px solid var(--blue);border-color:transparent}
 .big-btn.small{padding:11px;font-size:15px;margin-top:8px}
+/* ---------- Word ---------- */
+#content.wordview{background:#e6e8ee;padding:0}
+.docx-wrapper{background:transparent!important;padding:12px 8px!important;display:flex!important;flex-direction:column;align-items:center;width:max-content;min-width:100%;box-sizing:border-box}
+.docx-wrapper>section.docx{box-shadow:0 1px 6px rgba(0,0,0,.25)!important;margin:0 0 16px 0!important;background-color:#fff;flex-shrink:0}
+section.lp-sec{background-image:repeating-linear-gradient(to bottom,transparent 0,transparent calc(var(--pageh) - 1px),#c3c8d8 calc(var(--pageh) - 1px),#c3c8d8 var(--pageh))}
+.lp-pages section.docx>article{font-family:Calibri,Carlito,"Segoe UI",Arial,sans-serif;font-size:11pt;line-height:1.15;color:#000}
+.lp-pages article p{margin:0 0 8pt}
+.lp-pages article h1{font-size:20pt;color:#1f3864;font-weight:600;margin:12pt 0 6pt}
+.lp-pages article h2{font-size:16pt;color:#2f5496;font-weight:600;margin:10pt 0 4pt}
+.lp-pages article h3{font-size:13pt;color:#1f3763;font-weight:600;margin:8pt 0 4pt}
+.lp-pages article table{border-collapse:collapse}
+.lp-pages article td,.lp-pages article th{border:1px solid #999;padding:3px 6px}
+.lp-pages article img{max-width:100%}
+.docx-wrapper article{outline:none;min-height:40px}
+.docx-wrapper article blockquote{border-left:3px solid #c3c8d8;margin-left:0;padding-left:12px;color:#444}
+.docx-wrapper.editing section.docx{box-shadow:0 0 0 2px var(--blue),0 1px 6px rgba(0,0,0,.25)!important}
+.docx-wrapper.editing header,.docx-wrapper.editing footer{opacity:.55}
+.lp-pagebreak{border-top:2px dashed #9aa3bd;margin:14px 0;height:0;position:relative}
+.lp-pagebreak::after{content:"разрыв страницы";position:absolute;left:50%;top:-9px;transform:translateX(-50%);background:#fff;color:#8a93ad;font:11px system-ui;padding:0 6px}
+.docx-wrapper.reflow{width:100%!important;padding:0!important}
+.docx-wrapper.reflow>section.docx{width:auto!important;min-height:0!important;padding:14px 16px!important;margin:0!important;box-shadow:none!important;background-image:none}
+.docx-wrapper.reflow img{max-width:100%!important;height:auto!important}
+.docx-wrapper.reflow table{max-width:100%}
+#fmtbar{flex-direction:column;align-items:stretch;gap:4px;overflow:hidden}
+#fmtbar .wrow{display:flex;gap:4px;align-items:center;overflow-x:auto}
+#fmtbar select{flex:0 0 auto;height:38px;border:1px solid var(--line);border-radius:8px;background:#fff;font-size:14px;padding:0 6px;color:var(--text)}
+#wStyle{width:118px}#wFont{width:130px}#wSize{width:62px}#wLine{width:104px}
+#fmtbar button.on{background:#dbe5ff;border-color:var(--blue);color:var(--blue)}
+#findbar{display:flex;gap:6px;padding:6px 8px;background:#fff;border-bottom:1px solid var(--line);flex-shrink:0}
+#findbar input{flex:1;min-width:0;height:36px;border:1px solid var(--line);border-radius:8px;padding:0 8px;font-size:14px}
+#findbar button{flex:0 0 auto;min-width:36px;height:36px;border-radius:8px;border:1px solid var(--line);background:#fff;font-size:14px}
+#wordStatus{padding:5px 12px;font-size:12px;color:var(--muted);background:#f7f8fb;border-top:1px solid var(--line);flex-shrink:0}
+#docxStyles{display:none}

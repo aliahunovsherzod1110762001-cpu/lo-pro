@@ -19,7 +19,7 @@ const JS = [
   ['tesseract.js', 'Распознавание текста (OCR)'], ['tesseract.js-core', 'Движок Tesseract OCR'], ['wasm-feature-detect', 'WebAssembly'], ['idb-keyval', 'Кэш'],
   ['bmp-js', 'BMP'], ['is-url', 'Утилиты'], ['zlibjs', 'Сжатие'],
   ['fflate', 'ZIP, EPUB'], ['node-unrar-js', 'Распаковка RAR'],
-  ['pdf-lib', 'Объединение PDF'], ['@pdf-lib/standard-fonts', 'Шрифты PDF'], ['@pdf-lib/upng', 'PNG в PDF'], ['tslib', 'Служебный код'],
+  ['docx-preview', 'Отображение Word как в Word'], ['pdf-lib', 'Объединение PDF'], ['@pdf-lib/standard-fonts', 'Шрифты PDF'], ['@pdf-lib/upng', 'PNG в PDF'], ['tslib', 'Служебный код'],
 ];
 
 const readLicense = (dir) => {

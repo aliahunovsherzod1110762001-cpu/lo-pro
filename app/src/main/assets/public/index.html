@@ -40,11 +40,11 @@
   <div class="about-head">
     <div class="logo">📄</div>
     <h1>Lo Pro Документ</h1>
-    <div class="ver" id="aboutVer">Версия 1.5</div>
+    <div class="ver" id="aboutVer">Версия 1.6</div>
   </div>
   <div class="about-card">
     <div class="row"><span>Разработчик</span><b>Lo Pro</b></div>
-    <div class="row"><span>Версия</span><b id="aboutVer2">1.5</b></div>
+    <div class="row"><span>Версия</span><b id="aboutVer2">1.6</b></div>
     <div class="row"><span>Платформа</span><b>Android</b></div>
   </div>
   <div class="about-card text">
@@ -84,32 +84,51 @@
   </div>
 
   <div id="fmtbar" class="hidden">
-    <button data-cmd="undo" title="Отменить">↶</button>
-    <button data-cmd="redo" title="Повторить">↷</button>
-    <i></i>
-    <button data-cmd="bold" title="Жирный"><b>Ж</b></button>
-    <button data-cmd="italic" title="Курсив"><i>К</i></button>
-    <button data-cmd="underline" title="Подчёркнутый"><u>Ч</u></button>
-    <button data-cmd="strikeThrough" title="Зачёркнутый"><s>З</s></button>
-    <i></i>
-    <button data-cmd="formatBlock:H1" title="Заголовок 1">H1</button>
-    <button data-cmd="formatBlock:H2" title="Заголовок 2">H2</button>
-    <button data-cmd="formatBlock:P" title="Обычный текст">¶</button>
-    <button data-cmd="size:1" title="Крупнее">A+</button>
-    <button data-cmd="size:-1" title="Мельче">A−</button>
-    <label class="color" title="Цвет текста">A<input id="fgColor" type="color" value="#d93025"></label>
-    <label class="color hl" title="Выделение цветом">▮<input id="bgColor" type="color" value="#ffeb3b"></label>
-    <i></i>
-    <button data-cmd="insertUnorderedList" title="Маркированный список">•≡</button>
-    <button data-cmd="insertOrderedList" title="Нумерованный список">1≡</button>
-    <button data-cmd="justifyLeft" title="По левому краю">⫷</button>
-    <button data-cmd="justifyCenter" title="По центру">≡</button>
-    <button data-cmd="justifyRight" title="По правому краю">⫸</button>
-    <button data-cmd="table" title="Вставить таблицу">▦</button>
-    <button data-cmd="removeFormat" title="Очистить форматирование">⌫</button>
+    <div class="wrow">
+      <select id="wStyle" title="Стиль">
+        <option value="P">Обычный</option><option value="H1">Заголовок 1</option><option value="H2">Заголовок 2</option><option value="H3">Заголовок 3</option><option value="BLOCKQUOTE">Цитата</option>
+      </select>
+      <select id="wFont" title="Шрифт">
+        <option>Calibri</option><option>Arial</option><option>Times New Roman</option><option>Cambria</option><option>Georgia</option><option>Verdana</option><option>Tahoma</option><option>Courier New</option><option>Roboto</option>
+      </select>
+      <select id="wSize" title="Размер шрифта">
+        <option>8</option><option>9</option><option>10</option><option>10.5</option><option>11</option><option>12</option><option>14</option><option>16</option><option>18</option><option>20</option><option>22</option><option>24</option><option>28</option><option>32</option><option>36</option><option>48</option><option>72</option>
+      </select>
+      <button data-w="undo" title="Отменить">↶</button>
+      <button data-w="redo" title="Повторить">↷</button>
+      <button data-w="find" title="Найти и заменить">🔍</button>
+      <button data-w="reflow" id="wReflow" title="Режим чтения / разметка страницы">📱</button>
+    </div>
+    <div class="wrow">
+      <button data-w="bold" title="Жирный"><b>Ж</b></button>
+      <button data-w="italic" title="Курсив"><i>К</i></button>
+      <button data-w="underline" title="Подчёркнутый"><u>Ч</u></button>
+      <button data-w="strikeThrough" title="Зачёркнутый"><s>З</s></button>
+      <button data-w="superscript" title="Надстрочный">x²</button>
+      <button data-w="subscript" title="Подстрочный">x₂</button>
+      <label class="color" title="Цвет текста">A<input id="fgColor" type="color" value="#d93025"></label>
+      <label class="color hl" title="Выделение цветом">▮<input id="bgColor" type="color" value="#ffff00"></label>
+      <i></i>
+      <button data-w="justifyLeft" title="По левому краю">⫷</button>
+      <button data-w="justifyCenter" title="По центру">≡</button>
+      <button data-w="justifyRight" title="По правому краю">⫸</button>
+      <button data-w="justifyFull" title="По ширине">☰</button>
+      <i></i>
+      <button data-w="insertUnorderedList" title="Маркированный список">•≡</button>
+      <button data-w="insertOrderedList" title="Нумерованный список">1≡</button>
+      <button data-w="outdent" title="Уменьшить отступ">⇤</button>
+      <button data-w="indent" title="Увеличить отступ">⇥</button>
+      <select id="wLine" title="Межстрочный интервал"><option value="">↕ Интервал</option><option value="1">1,0</option><option value="1.15">1,15</option><option value="1.5">1,5</option><option value="2">2,0</option><option value="2.5">2,5</option><option value="3">3,0</option></select>
+      <i></i>
+      <button data-w="table" title="Вставить таблицу">▦</button>
+      <button data-w="image" title="Вставить картинку">🖼️</button>
+      <button data-w="pagebreak" title="Разрыв страницы">⤓</button>
+      <button data-w="removeFormat" title="Очистить форматирование">⌫</button>
+    </div>
   </div>
 
-  <div id="xlbar" class="hidden">
+  
+<div id="xlbar" class="hidden">
     <div class="fxrow">
       <span id="celladdr">A1</span>
       <button class="fxbtn" data-xl="fx" title="Вставить функцию">ƒx</button>
@@ -145,7 +164,16 @@
     </div>
   </div>
 
+  <div id="findbar" class="hidden">
+    <input id="findText" placeholder="Найти">
+    <input id="replText" placeholder="Заменить на">
+    <button id="findNext" title="Найти далее">⌄</button>
+    <button id="replOne" title="Заменить">↺</button>
+    <button id="replAll" title="Заменить все">Все</button>
+    <button id="findClose">✕</button>
+  </div>
   <div id="content"></div>
+  <div id="wordStatus" class="hidden"></div>
   <div id="zoombar">
     <button id="zoomOut" aria-label="Отдалить">−</button>
     <button id="zoomLabel" title="Нажмите, чтобы вернуть 100%">100%</button>
@@ -155,6 +183,8 @@
 </main>
 
 <input id="addZipInput" type="file" multiple hidden>
+<input id="wImgInput" type="file" accept="image/*" hidden>
+<div id="docxStyles"></div>
 
 <div id="sheet" class="hidden">
   <div class="sheet-backdrop"></div>

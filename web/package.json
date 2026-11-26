@@ -16,6 +16,7 @@
     "@capacitor/filesystem": "^7.1.9",
     "@capacitor/share": "^7.0.4",
     "docx": "^9.16.0",
+    "docx-preview": "^0.4.1",
     "fflate": "^0.8.3",
     "html2canvas": "^1.4.1",
     "jspdf": "^4.2.1",

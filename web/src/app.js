@@ -6,7 +6,8 @@ import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { createEvaluator, addr, numToCol, colToNum } from './formula.js';
 import { esc, readDoc, readEpub, writeEpub, readFb2, writeFb2, zipList, makeZip, rarList } from './formats.js';
-import { buildDocx } from './docx-writer.js';
+import { renderDocx, makePages, setEditable, stats as wordStats, semanticHtml, buildDocxFromDom, docxFromHtml, textToPagesHtml } from './word.js';
+const buildDocx = ({ html, text }) => docxFromHtml(html != null ? html : textToPagesHtml(text));
 import { cellCss, mergeMap, sheetHtml, sheetToWs as sheetToWsStyled, domTableToSheet, insertRow, deleteRow, insertCol, deleteCol, ptToPx } from './sheet.js';
 import { pdfToSheet } from './pdftable.js';
 import { readXlsxStyles } from './xlsxstyles.js';
@@ -15,7 +16,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '1.5';
+const APP_VERSION = '1.6';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -265,7 +266,11 @@ function showViewer() {
 }
 function setEditing(on) {
   editing = on;
-  if (doc.type === 'rich') { const d = document.querySelector('.docx'); if (d) { d.contentEditable = on; d.classList.toggle('editing', on); $('fmtbar').classList.toggle('hidden', !on); if (on) d.focus(); } updateEditBtn(); return; }
+  if (doc.type === 'rich') {
+    if (doc.pages) { setEditable(doc.pages, on); $('fmtbar').classList.toggle('hidden', !on); if (on) { const a = doc.pages.querySelector('section.docx > article'); a && a.focus(); } }
+    if (!on) $('findbar').classList.add('hidden');
+    updateEditBtn(); return;
+  }
   render();
 }
 function updateEditBtn() { $('editBtn').classList.toggle('active', editing); $('editBtn').textContent = editing ? '✅ Готово' : '✏️ Изменить'; }
@@ -276,6 +281,8 @@ async function render() {
   $('sheetTabs').classList.toggle('hidden', doc.type !== 'xlsx');
   $('xlbar').classList.toggle('hidden', doc.type !== 'xlsx');
   $('fmtbar').classList.toggle('hidden', !(doc.type === 'rich' && editing));
+  $('wordStatus').classList.toggle('hidden', doc.type !== 'rich');
+  $('findbar').classList.add('hidden');
   updateEditBtn();
   if (doc.type === 'txt') {
     const ta = document.createElement('textarea'); ta.className = 'txt'; ta.value = doc.text;
@@ -289,10 +296,23 @@ async function render() {
       c.appendChild(n);
     }
     if (doc.kind === 'doc') { const n = document.createElement('div'); n.className = 'note'; n.textContent = 'Старый формат .doc: показан текст и таблицы без оформления. Сохранение будет в .docx.'; c.appendChild(n); }
-    const d = document.createElement('div'); d.className = 'docx' + (editing ? ' editing' : '');
-    d.innerHTML = doc.html; d.contentEditable = editing;
-    d.oninput = () => { doc.html = d.innerHTML; dirty = true; };
-    c.appendChild(d);
+    c.classList.add('wordview');
+    const host = document.createElement('div'); host.className = 'pagehost'; c.appendChild(host);
+    if (doc.pages) { host.appendChild(doc.pages); $('docxStyles').innerHTML = doc.styleHtml || ''; } // уже открыт (возможно, с правками)
+    else {
+      if (doc.kind === 'docx' && doc.buffer) {
+        try { doc.pages = await renderDocx(doc.buffer, host, $('docxStyles')); }
+        catch (e) { console.warn('docx-preview', e); $('docxStyles').innerHTML = ''; doc.pages = makePages(doc.html, host); }
+      } else { $('docxStyles').innerHTML = ''; doc.pages = makePages(doc.html, host); }
+      doc.styleHtml = $('docxStyles').innerHTML;
+      doc.pages.addEventListener('input', () => { dirty = true; doc.edited = true; scheduleWordStatus(); });
+    }
+    doc.pages.classList.toggle('reflow', !!doc.reflow);
+    setEditable(doc.pages, editing);
+    // масштаб «по ширине страницы» при открытии
+    const sec = doc.pages.querySelector('section.docx');
+    if (sec && !doc.reflow && zoom === 1) { const fit = (c.clientWidth - 16) / (sec.offsetWidth + 16); if (fit < 1) zoom = Math.max(ZMIN, Math.floor(fit * 100) / 100); }
+    updateWordStatus();
   } else if (doc.type === 'xlsx') {
     renderSheetTabs(); renderGrid();
   } else if (doc.type === 'image') {
@@ -338,7 +358,7 @@ const ZMIN = 0.3, ZMAX = 4;
 const STEPS = [0.3, 0.4, 0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
 function zoomTarget() {
   const c = $('content');
-  return { txt: c.querySelector('textarea.txt'), rich: c.querySelector('.docx'), xlsx: c.querySelector('table.grid'), pdf: c.querySelector('.pdfpages'), image: c.querySelector('.imgview') }[doc?.type] || null;
+  return { txt: c.querySelector('textarea.txt'), rich: c.querySelector('.docx-wrapper'), xlsx: c.querySelector('table.grid'), pdf: c.querySelector('.pdfpages'), image: c.querySelector('.imgview') }[doc?.type] || null;
 }
 let baseW = 0, pdfTimer;
 function applyZoom() {
@@ -348,11 +368,7 @@ function applyZoom() {
   t.style.transform = '';
   if (doc.type === 'txt') { t.style.fontSize = (15 * zoom) + 'px'; return; }
   if (doc.type === 'image') { t.style.maxWidth = zoom === 1 ? '' : 'none'; t.style.width = zoom === 1 ? '' : Math.round(($('content').clientWidth - 24) * zoom) + 'px'; return; }
-  if (doc.type === 'rich') {
-    if (zoom === 1) { t.style.width = ''; t.style.zoom = ''; baseW = 0; return; }
-    if (!baseW) baseW = t.getBoundingClientRect().width / (parseFloat(t.style.zoom) || 1);
-    t.style.width = baseW + 'px'; t.style.maxWidth = 'none'; t.style.zoom = zoom; return;
-  }
+  if (doc.type === 'rich') { t.style.zoom = zoom === 1 ? '' : zoom; return; }
   t.style.zoom = zoom === 1 ? '' : zoom;
   if (doc.type === 'pdf') {
     clearTimeout(pdfTimer);
@@ -805,35 +821,163 @@ function sheetToWs(si, sheets = doc.sheets) {
   return sheetToWsStyled(sheets[si], (r, c) => ev.get(si, r, c));
 }
 
-// ---------- Word: панель форматирования ----------
-document.querySelectorAll('#fmtbar [data-cmd]').forEach((b) => {
-  b.addEventListener('pointerdown', (e) => e.preventDefault());
-  b.addEventListener('click', () => {
-    const [cmd, arg] = b.dataset.cmd.split(':');
-    document.execCommand('styleWithCSS', false, true);
-    if (cmd === 'formatBlock') document.execCommand('formatBlock', false, arg);
-    else if (cmd === 'size') {
-      const cur = parseInt(document.queryCommandValue('fontSize')) || 3;
-      document.execCommand('fontSize', false, Math.min(7, Math.max(1, cur + (+arg))));
-    } else if (cmd === 'table') {
-      const r = +prompt('Сколько строк?', '3') || 0, c = +prompt('Сколько столбцов?', '3') || 0;
-      if (r > 0 && c > 0) document.execCommand('insertHTML', false, '<table>' + Array.from({ length: r }, () => '<tr>' + '<td>&nbsp;</td>'.repeat(c) + '</tr>').join('') + '</table><p><br></p>');
-    } else document.execCommand(cmd, false, arg || null);
-    const d = document.querySelector('.docx'); if (d) { doc.html = d.innerHTML; dirty = true; }
-  });
+// ---------- Word: панель как в Word ----------
+let wRange = null;
+const wArticleOf = (n) => { const e = n && (n.nodeType === 1 ? n : n.parentElement); return e && e.closest ? e.closest('section.docx > article') : null; };
+document.addEventListener('selectionchange', () => {
+  const s = getSelection(); if (!s.rangeCount || !doc?.pages) return;
+  if (wArticleOf(s.anchorNode) && doc.pages.contains(s.anchorNode)) { wRange = s.getRangeAt(0).cloneRange(); updateFmtState(); }
 });
-for (const [id, cmd] of [['fgColor', 'foreColor'], ['bgColor', 'hiliteColor']]) {
-  $(id).addEventListener('input', (e) => {
-    document.execCommand('styleWithCSS', false, true);
-    document.execCommand(cmd, false, e.target.value);
-    const d = document.querySelector('.docx'); if (d) { doc.html = d.innerHTML; dirty = true; }
-  });
+const wRestore = () => { if (wRange && wRange.startContainer.isConnected) { const s = getSelection(); s.removeAllRanges(); s.addRange(wRange); } };
+function wChanged() { dirty = true; if (doc) doc.edited = true; scheduleWordStatus(); }
+function wExec(cmd, arg = null, css = true) { wRestore(); document.execCommand('styleWithCSS', false, css); document.execCommand(cmd, false, arg); wChanged(); updateFmtState(); }
+const BLK = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,div';
+function wBlocks() { // абзацы, попавшие в выделение
+  wRestore(); const s = getSelection(); if (!s.rangeCount) return [];
+  const r = s.getRangeAt(0); const art = wArticleOf(r.startContainer); if (!art) return [];
+  const res = [...art.querySelectorAll(BLK)].filter((b) => !b.querySelector(BLK + ',table') && r.intersectsNode(b));
+  if (!res.length) { const n = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement; const b = n.closest(BLK); if (b && art.contains(b) && b !== art) res.push(b); }
+  return res;
 }
-// сохраняем выделение при открытии палитры цвета
-let savedRange = null;
-document.addEventListener('selectionchange', () => { const s = getSelection(); if (s.rangeCount && document.querySelector('.docx')?.contains(s.anchorNode)) savedRange = s.getRangeAt(0).cloneRange(); });
-const restoreSel = () => { if (savedRange) { const s = getSelection(); s.removeAllRanges(); s.addRange(savedRange); } };
-for (const id of ['fgColor', 'bgColor']) $(id).addEventListener('input', restoreSel, { capture: true });
+// размер/шрифт для выделенного текста (как в Word)
+function wInlineStyle(prop, val) {
+  wRestore(); const s = getSelection(); if (!s.rangeCount) return;
+  const art = wArticleOf(s.anchorNode); if (!art) return;
+  if (s.isCollapsed) { // для последующего ввода
+    const sp = document.createElement('span'); sp.style[prop] = val; sp.textContent = '​';
+    const r = s.getRangeAt(0); r.insertNode(sp); const nr = document.createRange(); nr.setStart(sp.firstChild, 1); nr.collapse(true); s.removeAllRanges(); s.addRange(nr); wRange = nr.cloneRange(); wChanged(); return;
+  }
+  // оборачиваем выделение в <span style> по абзацам (без execCommand — он ломает соседние стили)
+  const r = s.getRangeAt(0), made = [];
+  const blocks = wBlocks();
+  const parts = blocks.length > 1 ? blocks.map((b) => { const x = document.createRange(); x.selectNodeContents(b); if (b.contains(r.startContainer)) x.setStart(r.startContainer, r.startOffset); if (b.contains(r.endContainer)) x.setEnd(r.endContainer, r.endOffset); return x; }) : [r];
+  for (const x of parts.reverse()) {
+    if (x.collapsed) continue;
+    const refEl = x.startContainer.nodeType === 1 ? (x.startContainer.childNodes[x.startOffset] || x.startContainer) : x.startContainer.parentElement;
+    const rc = getComputedStyle(refEl.nodeType === 1 ? refEl : refEl.parentElement);
+    const frag = x.extractContents();
+    const sp = document.createElement('span');
+    // явно задаём размер и шрифт: стили документа (p span {…}) иначе перебивают наследование
+    sp.style.fontSize = rc.fontSize; sp.style.fontFamily = rc.fontFamily; sp.style[prop] = val;
+    sp.appendChild(frag);
+    sp.querySelectorAll('*').forEach((e) => { if (e.style) e.style[prop] = val; });
+    sp.querySelectorAll('font').forEach((f) => { if (prop === 'fontFamily') f.removeAttribute('face'); else f.removeAttribute('size'); });
+    x.insertNode(sp); made.unshift(sp);
+    // пустые остатки после разрезания
+    [sp.previousSibling, sp.nextSibling].forEach((n) => { if (n && n.nodeType === 1 && !n.textContent && !n.querySelector('img,br')) n.remove(); });
+  }
+  if (made.length) { const nr = document.createRange(); nr.setStart(made[0], 0); nr.setEnd(made[made.length - 1], made[made.length - 1].childNodes.length); s.removeAllRanges(); s.addRange(nr); wRange = nr.cloneRange(); }
+  wChanged(); updateFmtState();
+}
+function updateFmtState() {
+  if (!doc?.pages || $('fmtbar').classList.contains('hidden')) return;
+  const s = getSelection(); if (!s.rangeCount) return;
+  const el = s.anchorNode && (s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement); if (!el || !doc.pages.contains(el)) return;
+  const cs = getComputedStyle(el);
+  const fam = cs.fontFamily.split(',')[0].replace(/["']/g, '').trim();
+  const fs = $('wFont'); if (fam && ![...fs.options].some((o) => o.value === fam)) fs.add(new Option(fam, fam), 0); fs.value = fam;
+  const pt = Math.round(parseFloat(cs.fontSize) * 0.75 * 2) / 2; const ss = $('wSize'); if (![...ss.options].some((o) => +o.value === pt)) { ss.add(new Option(String(pt), String(pt))); [...ss.options].sort((a, b) => a.value - b.value).forEach((o) => ss.add(o)); } ss.value = String(pt);
+  const blk = el.closest('h1,h2,h3,blockquote,p'); const m = blk && (blk.className || '').match(/docx_(title|heading(\d))/);
+  $('wStyle').value = !blk ? 'P' : /^H[1-3]$/.test(blk.tagName) ? blk.tagName : blk.tagName === 'BLOCKQUOTE' ? 'BLOCKQUOTE' : m ? (m[1] === 'title' ? 'H1' : 'H' + Math.min(3, +m[2])) : 'P';
+  for (const c of ['bold', 'italic', 'underline', 'strikeThrough', 'superscript', 'subscript', 'justifyLeft', 'justifyCenter', 'justifyRight', 'justifyFull', 'insertUnorderedList', 'insertOrderedList']) {
+    let on = false; try { on = document.queryCommandState(c); } catch (e) { /* */ }
+    document.querySelector(`#fmtbar [data-w="${c}"]`)?.classList.toggle('on', on);
+  }
+}
+const W = {
+  find() { $('findbar').classList.toggle('hidden'); if (!$('findbar').classList.contains('hidden')) { const t = getSelection().toString(); if (t && t.length < 80) $('findText').value = t; $('findText').focus(); } },
+  reflow() {
+    if (!doc?.pages) return; doc.reflow = !doc.reflow; doc.pages.classList.toggle('reflow', doc.reflow);
+    zoom = 1; if (!doc.reflow) { const c = $('content'), sec = doc.pages.querySelector('section.docx'); const fit = (c.clientWidth - 16) / (sec.offsetWidth + 16); if (fit < 1) zoom = Math.max(ZMIN, Math.floor(fit * 100) / 100); }
+    applyZoom(); $('wReflow').classList.toggle('on', doc.reflow); toast(doc.reflow ? 'Режим чтения: текст по ширине экрана' : 'Разметка страницы');
+  },
+  table() {
+    const r = +prompt('Сколько строк?', '3') || 0, c = +prompt('Сколько столбцов?', '3') || 0; if (!(r > 0 && c > 0)) return;
+    const td = '<td style="border:1px solid #000;padding:4px 6px;vertical-align:top"><br></td>';
+    wExec('insertHTML', `<table style="border-collapse:collapse;width:100%"><tbody>${Array.from({ length: r }, () => '<tr>' + td.repeat(c) + '</tr>').join('')}</tbody></table><p><br></p>`, false);
+  },
+  image() { $('wImgInput').click(); },
+  pagebreak() { wExec('insertHTML', '<div class="lp-pagebreak" contenteditable="false"></div><p><br></p>', false); },
+};
+document.querySelectorAll('#fmtbar [data-w]').forEach((b) => {
+  b.addEventListener('pointerdown', (e) => e.preventDefault());
+  b.addEventListener('click', () => { const c = b.dataset.w; if (W[c]) W[c](); else wExec(c); });
+});
+$('wStyle').addEventListener('change', (e) => {
+  const v = e.target.value;
+  if (v === 'P') { wBlocks().forEach((b) => b.classList && [...b.classList].forEach((k) => /^docx_(title|heading\d)$/.test(k) && b.classList.remove(k))); }
+  wExec('formatBlock', v, false);
+});
+$('wFont').addEventListener('change', (e) => wInlineStyle('fontFamily', e.target.value));
+$('wSize').addEventListener('change', (e) => wInlineStyle('fontSize', e.target.value + 'pt'));
+$('wLine').addEventListener('change', (e) => { const v = e.target.value; e.target.value = ''; if (!v) return; wBlocks().forEach((b) => { b.style.lineHeight = v; }); wChanged(); });
+for (const [id, cmd] of [['fgColor', 'foreColor'], ['bgColor', 'hiliteColor']]) $(id).addEventListener('input', (e) => wExec(cmd, e.target.value));
+$('wImgInput').addEventListener('change', async (e) => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const j = await imageToJpeg(f);
+    let bin = ''; for (let i = 0; i < j.bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, j.bytes.subarray(i, i + 0x8000));
+    const w = Math.min(j.w, 600);
+    wExec('insertHTML', `<img src="data:image/jpeg;base64,${btoa(bin)}" style="width:${w}px;max-width:100%;height:auto">`, false);
+  } catch (err) { fail(err); }
+});
+// поиск и замена
+function wFind(from) {
+  const q = $('findText').value; if (!q || !doc?.pages) return false;
+  const texts = []; for (const a of doc.pages.querySelectorAll('section.docx > article')) { const tw = document.createTreeWalker(a, NodeFilter.SHOW_TEXT); let n; while ((n = tw.nextNode())) texts.push(n); }
+  const s = getSelection(); let startNode = null, startOff = 0;
+  if (from !== 'start' && s.rangeCount && doc.pages.contains(s.focusNode)) { const r = s.getRangeAt(0); startNode = r.endContainer; startOff = r.endOffset; }
+  let begin = startNode ? texts.indexOf(startNode) : 0; if (begin < 0) begin = 0;
+  const lq = q.toLowerCase();
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = pass ? 0 : begin; i < texts.length; i++) {
+      const t = texts[i].textContent.toLowerCase(); const k = t.indexOf(lq, i === begin && !pass && startNode ? startOff : 0);
+      if (k >= 0) { const r = document.createRange(); r.setStart(texts[i], k); r.setEnd(texts[i], k + q.length); s.removeAllRanges(); s.addRange(r); wRange = r.cloneRange(); texts[i].parentElement.scrollIntoView({ block: 'center' }); return true; }
+    }
+  }
+  toast('Не найдено: ' + q); return false;
+}
+$('findNext').onclick = () => wFind();
+$('findText').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); wFind(); } });
+$('replOne').onclick = () => {
+  const s = getSelection(), q = $('findText').value;
+  if (s.toString().toLowerCase() === q.toLowerCase() && q) { wExec('insertText', $('replText').value, false); }
+  wFind();
+};
+$('replAll').onclick = () => {
+  const q = $('findText').value, rep = $('replText').value; if (!q || !doc?.pages) return;
+  let n = 0; const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+  for (const a of doc.pages.querySelectorAll('section.docx > article')) { const tw = document.createTreeWalker(a, NodeFilter.SHOW_TEXT); let t; while ((t = tw.nextNode())) { const v = t.textContent; const nv = v.replace(re, () => { n++; return rep; }); if (nv !== v) t.textContent = nv; } }
+  if (n) wChanged(); toast(n ? `Заменено: ${n}` : 'Не найдено: ' + q);
+};
+$('findClose').onclick = () => $('findbar').classList.add('hidden');
+// строка состояния
+let wsTimer;
+function updateWordStatus() { if (!doc?.pages || doc.type !== 'rich') return; const st = wordStats(doc.pages); $('wordStatus').textContent = `Страниц: ${st.pages} · Слов: ${st.words} · Знаков: ${st.chars}`; }
+function scheduleWordStatus() { clearTimeout(wsTimer); wsTimer = setTimeout(updateWordStatus, 500); }
+// PDF из страниц Word — как они выглядят на экране
+async function pagesToPdf(wrapper) {
+  const html2canvas = (await import('html2canvas')).default;
+  const { jsPDF } = await import('jspdf');
+  const wasReflow = wrapper.classList.contains('reflow'); const z = wrapper.style.zoom; const ed = wrapper.classList.contains('editing');
+  wrapper.classList.remove('reflow', 'editing'); wrapper.style.zoom = '';
+  let pdf = null;
+  try {
+    for (const sec of wrapper.querySelectorAll('section.docx')) {
+      const Wpt = parseFloat(sec.style.width) || 595.3, Hpt = parseFloat(sec.style.minHeight) || 841.9;
+      const cv = await html2canvas(sec, { scale: 2, backgroundColor: '#ffffff' });
+      const pageHpx = Math.round(cv.width * Hpt / Wpt);
+      for (let y = 0; y < cv.height - 4; y += pageHpx) {
+        const part = document.createElement('canvas'); part.width = cv.width; part.height = pageHpx;
+        const c = part.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, part.width, part.height); c.drawImage(cv, 0, -y);
+        const orient = Wpt > Hpt ? 'landscape' : 'portrait';
+        if (!pdf) pdf = new jsPDF({ unit: 'pt', format: [Wpt, Hpt], orientation: orient }); else pdf.addPage([Wpt, Hpt], orient);
+        pdf.addImage(part.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, Wpt, Hpt);
+      }
+    }
+  } finally { if (wasReflow) wrapper.classList.add('reflow'); if (ed) wrapper.classList.add('editing'); wrapper.style.zoom = z; }
+  return pdf.output('blob');
+}
 
 // ---------- содержимое ----------
 function cleanRows(rows) {
@@ -869,7 +1013,7 @@ function htmlToText(html) {
 async function getText() {
   switch (doc.type) {
     case 'txt': return doc.text;
-    case 'rich': return htmlToText(doc.html);
+    case 'rich': return htmlToText(doc.pages && doc.pages.isConnected ? semanticHtml(doc.pages) : doc.html);
     case 'xlsx': return doc.sheets.map((s, i) => (doc.sheets.length > 1 ? `== ${s.name} ==\n` : '') + cleanRows(rowsForExport(i)).map((r) => r.join('\t')).join('\n')).join('\n\n');
     case 'pdf': return pdfToText();
     case 'image': busy(true, 'Загружаю распознавание (нужен интернет)…'); return ocrImage(doc.url);
@@ -878,7 +1022,7 @@ async function getText() {
 async function getHtml(forBook) {
   switch (doc.type) {
     case 'txt': return forBook ? textToHtml(doc.text) : `<pre>${esc(doc.text)}</pre>`;
-    case 'rich': return doc.html;
+    case 'rich': return doc.pages && doc.pages.isConnected ? semanticHtml(doc.pages) : doc.html;
     case 'xlsx': return doc.sheets.map((s, i) => (doc.sheets.length > 1 ? `<h3>${esc(s.name)}</h3>` : '') + sheetHtml(s, rowsForExport(i))).join('<br>');
     case 'image': return forBook ? textToHtml(await getText()) : `<img src="${doc.url}">`;
     case 'pdf': return textToHtml(await pdfToText());
@@ -939,13 +1083,14 @@ const bookMeta = () => ({ title: doc.meta?.title || doc.base, author: doc.meta?.
 const act = {
   async toPdf() {
     busy(true, 'Создаю PDF…');
+    if (doc.type === 'rich' && doc.pages && doc.pages.isConnected) { const b = await pagesToPdf(doc.pages); busy(false); return saveBlob(b, doc.base + '.pdf'); }
     const blob = doc.type === 'image' ? await imageToPdf(doc.url) : await canvasToPdf(await htmlToCanvas(await getHtml()));
     busy(false); await saveBlob(blob, doc.base + '.pdf');
   },
   async toTxt() { busy(true, 'Извлекаю текст…'); const t = await getText(); busy(false); await saveBlob(textBlob(t), doc.base + '.txt'); },
   async toDocx() {
     busy(true, 'Создаю Word…');
-    const blob = doc.type === 'rich' || doc.type === 'xlsx' ? await buildDocx({ html: await getHtml() }) : doc.type === 'txt' ? await buildDocx({ text: doc.text }) : await buildDocx({ html: await getHtml(true) });
+    const blob = doc.type === 'rich' && doc.pages && doc.pages.isConnected ? await buildDocxFromDom(doc.pages) : doc.type === 'rich' || doc.type === 'xlsx' ? await buildDocx({ html: await getHtml() }) : doc.type === 'txt' ? await buildDocx({ text: doc.text }) : await buildDocx({ html: await getHtml(true) });
     busy(false); await saveBlob(blob, doc.base + '.docx');
   },
   async toXlsx() {
@@ -956,8 +1101,8 @@ const act = {
     else if (doc.type === 'pdf') { // таблицы из PDF с оформлением
       const sh = await pdfToSheet(doc.pdf, pdfjsLib, (p, n) => busy(true, `Распознаю таблицы: страница ${p} из ${n}…`));
       sheets = [{ name: 'Лист1', ...sh }];
-    } else if (doc.type === 'rich' && /<table/i.test(doc.html)) {
-      const d = document.createElement('div'); d.innerHTML = doc.html;
+    } else if (doc.type === 'rich' && /<table/i.test(await getHtml())) {
+      const d = doc.pages && doc.pages.isConnected ? doc.pages : (() => { const x = document.createElement('div'); x.innerHTML = doc.html; return x; })();
       sheets = [...d.querySelectorAll('table')].map((t, i) => ({ name: 'Таблица ' + (i + 1), ...domTableToSheet(t) }));
     } else {
       const t = await getText();
@@ -1061,7 +1206,7 @@ $('saveBtn').onclick = async () => {
     else if (doc.type === 'rich') {
       if (doc.kind === 'epub') return act.toEpub().then(() => { dirty = false; });
       if (doc.kind === 'fb2') return act.toFb2().then(() => { dirty = false; });
-      busy(true, 'Сохраняю…'); const b = await buildDocx({ html: doc.html }); busy(false); await saveBlob(b, doc.base + '.docx');
+      busy(true, 'Сохраняю…'); const b = doc.pages && doc.pages.isConnected ? await buildDocxFromDom(doc.pages) : await buildDocx({ html: doc.html }); busy(false); await saveBlob(b, doc.base + '.docx');
     } else if (doc.type === 'xlsx') { if (doc.kind === 'csv') await act.toCsv(); else await act.toXlsx(); }
     else if (doc.type === 'pdf') await saveBlob(new Blob([doc.buffer], { type: MIME.pdf }), doc.name);
     else if (doc.type === 'image') await saveBlob(new Blob([doc.buffer]), doc.name);

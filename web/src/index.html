@@ -29,7 +29,7 @@
     <button id="newSheetBtn" class="tile"><span>📗</span>Новая таблица</button>
     <button id="newTextBtn" class="tile"><span>📄</span>Новый текст</button>
     <label class="tile"><input id="zipInput" type="file" multiple hidden><span>🗜️</span>Создать ZIP</label>
-    <label class="tile wide"><input id="mergeInput" type="file" multiple hidden><span>📑</span>Несколько файлов → PDF<small>объединить в один PDF или каждый отдельно</small></label>
+    <label class="tile wide"><input id="mergeInput" type="file" multiple hidden><span>📑</span>Несколько файлов<small>объединить в один или конвертировать каждый: PDF, EPUB, FB2, Word, текст</small></label>
   </div>
   <div class="formats">
     <span class="chip pdf">PDF</span><span class="chip doc">Word .docx .doc</span><span class="chip xls">Excel .xlsx .xls .csv</span><span class="chip book">EPUB · FB2</span><span class="chip arc">ZIP · RAR</span><span class="chip txt">Текст</span><span class="chip img">Картинки</span>
@@ -40,11 +40,11 @@
   <div class="about-head">
     <div class="logo">📄</div>
     <h1>Lo Pro Документ</h1>
-    <div class="ver" id="aboutVer">Версия 1.4</div>
+    <div class="ver" id="aboutVer">Версия 1.5</div>
   </div>
   <div class="about-card">
     <div class="row"><span>Разработчик</span><b>Lo Pro</b></div>
-    <div class="row"><span>Версия</span><b id="aboutVer2">1.4</b></div>
+    <div class="row"><span>Версия</span><b id="aboutVer2">1.5</b></div>
     <div class="row"><span>Платформа</span><b>Android</b></div>
   </div>
   <div class="about-card text">
@@ -59,11 +59,21 @@
 </main>
 
 <main id="merge" class="hidden">
-  <p class="about-sub">Файлы попадут в PDF в этом порядке. Порядок можно поменять стрелками. Подходят PDF, картинки, Word, Excel, текст и электронные книги.</p>
+  <div class="opt-label">1. Файлы и их порядок</div>
+  <p class="about-sub">Номер показывает порядок в результате. Меняйте его стрелками, ⤒ ставит файл первым. Подходят PDF, картинки, Word, Excel, текст и электронные книги.</p>
   <div id="mergeList" class="about-card list"></div>
-  <label class="big-btn secondary"><input id="mergeAdd" type="file" multiple hidden>➕ Добавить файлы</label>
-  <button id="mergeOne" class="big-btn">📕 Объединить в один PDF</button>
-  <button id="mergeEach" class="big-btn secondary">📄 Каждый файл — в отдельный PDF</button>
+  <label class="big-btn secondary small"><input id="mergeAdd" type="file" multiple hidden>➕ Добавить файлы</label>
+  <div class="opt-label">2. Во что конвертировать</div>
+  <div class="seg" id="mergeFmt">
+    <button data-f="pdf" class="on">📕 PDF</button><button data-f="epub">📚 EPUB</button><button data-f="fb2">📙 FB2</button><button data-f="docx">📘 Word</button><button data-f="txt">📄 Текст</button>
+  </div>
+  <div class="opt-label">3. Как</div>
+  <div class="seg two" id="mergeMode">
+    <button data-m="one" class="on">🧩 Объединить в один файл</button><button data-m="each">🗂️ Каждый файл отдельно</button>
+  </div>
+  <p class="about-sub" id="mergeHint"></p>
+  <div id="mergeTitleRow"><input id="mergeTitle" class="text-input" placeholder="Название (по умолчанию «Объединённый документ»)"></div>
+  <button id="mergeGo" class="big-btn">Объединить</button>
 </main>
 
 <main id="viewer" class="hidden">

@@ -15,7 +15,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '1.4';
+const APP_VERSION = '1.5';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -406,13 +406,13 @@ $('zoomLabel').onclick = () => setZoom(1);
 })();
 
 
-// ---------- Несколько файлов → PDF ----------
+// ---------- Несколько файлов → PDF / EPUB / FB2 / Word / текст ----------
 let mergeFiles = [];
 function showMerge() {
   doc = null; stack.length = 0;
   $('home').classList.add('hidden'); $('viewer').classList.add('hidden'); $('about').classList.add('hidden'); $('merge').classList.remove('hidden');
   $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden');
-  $('title').textContent = 'Файлы → PDF';
+  $('title').textContent = 'Несколько файлов';
   renderMerge();
 }
 function renderMerge() {
@@ -422,9 +422,10 @@ function renderMerge() {
     const ext = extOf(f.name);
     const row = document.createElement('div'); row.className = 'mrow';
     row.innerHTML = `<span class="ic">${ICON[(EXT[ext] || [])[0]] || '📎'}</span><span class="fn">${i + 1}. ${esc(f.name)}<small>${fmtSize(f.size)}</small></span>`
-      + `<button data-a="up" ${i ? '' : 'disabled'}>↑</button><button data-a="down" ${i < mergeFiles.length - 1 ? '' : 'disabled'}>↓</button><button data-a="del">✕</button>`;
+      + `<button data-a="first" ${i ? '' : 'disabled'} title="Сделать первым">⤒</button><button data-a="up" ${i ? '' : 'disabled'}>↑</button><button data-a="down" ${i < mergeFiles.length - 1 ? '' : 'disabled'}>↓</button><button data-a="del">✕</button>`;
     row.onclick = (e) => {
       const a = e.target.dataset?.a; if (!a) return;
+      if (a === 'first') mergeFiles.unshift(...mergeFiles.splice(i, 1));
       if (a === 'up') [mergeFiles[i - 1], mergeFiles[i]] = [mergeFiles[i], mergeFiles[i - 1]];
       if (a === 'down') [mergeFiles[i + 1], mergeFiles[i]] = [mergeFiles[i], mergeFiles[i + 1]];
       if (a === 'del') mergeFiles.splice(i, 1);
@@ -432,8 +433,26 @@ function renderMerge() {
     };
     box.appendChild(row);
   });
-  $('mergeOne').disabled = $('mergeEach').disabled = !mergeFiles.length;
+  $('mergeGo').disabled = !mergeFiles.length;
+  updateMergeUi();
 }
+// выбор формата и режима
+let mergeFmt = 'pdf', mergeMode = 'one';
+const FMT_NAME = { pdf: 'PDF', epub: 'EPUB', fb2: 'FB2', docx: 'Word', txt: 'текст' };
+function updateMergeUi() {
+  document.querySelectorAll('#mergeFmt button').forEach((b) => b.classList.toggle('on', b.dataset.f === mergeFmt));
+  document.querySelectorAll('#mergeMode button').forEach((b) => b.classList.toggle('on', b.dataset.m === mergeMode));
+  $('mergeTitleRow').classList.toggle('hidden', mergeMode !== 'one');
+  $('mergeGo').textContent = mergeMode === 'one'
+    ? `Объединить в один ${FMT_NAME[mergeFmt]}${mergeFiles.length ? ` (${mergeFiles.length} ${mergeFiles.length === 1 ? 'файл' : mergeFiles.length < 5 ? 'файла' : 'файлов'})` : ''}`
+    : `Конвертировать каждый в ${FMT_NAME[mergeFmt]}`;
+  $('mergeHint').textContent = mergeMode === 'one'
+    ? ({ pdf: 'Страницы всех файлов идут подряд в указанном порядке.', epub: 'Каждый файл станет отдельной главой книги, с оглавлением.', fb2: 'Каждый файл станет отдельной главой книги.', docx: 'Каждый файл начнётся с новой страницы.', txt: 'Тексты всех файлов идут подряд, с заголовком-разделителем.' })[mergeFmt]
+    : `Получится столько же файлов ${FMT_NAME[mergeFmt]}, сколько выбрано.`;
+}
+document.querySelectorAll('#mergeFmt button').forEach((b) => (b.onclick = () => { mergeFmt = b.dataset.f; updateMergeUi(); }));
+document.querySelectorAll('#mergeMode button').forEach((b) => (b.onclick = () => { mergeMode = b.dataset.m; updateMergeUi(); }));
+
 $('mergeInput').addEventListener('change', (e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) { mergeFiles = f; showMerge(); } });
 $('mergeAdd').addEventListener('change', (e) => { mergeFiles.push(...e.target.files); e.target.value = ''; renderMerge(); });
 
@@ -484,29 +503,83 @@ async function addFileToPdf(out, file, PDFDocument) {
     }
   }
 }
-async function runMerge(single) {
-  const { PDFDocument } = await import('pdf-lib');
+const baseOf = (n) => n.replace(/(\.fb2)?\.[^.]+$/i, '');
+// содержимое файла в HTML (для книг, Word, текста)
+async function fileToHtml(file) {
+  const ext = extOf(file.name);
+  const type = (EXT[ext] || [file.type.startsWith('image/') ? 'image' : null])[0];
+  if (type === 'archive') throw new Error('архив нельзя конвертировать');
+  if (type === 'image') {
+    const j = await imageToJpeg(file);
+    let bin = ''; for (let i = 0; i < j.bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, j.bytes.subarray(i, i + 0x8000));
+    return { html: `<p><img src="data:image/jpeg;base64,${btoa(bin)}"></p>`, meta: {} };
+  }
+  const d = await loadDoc(file);
+  const saved = doc; let html;
+  doc = d; try { html = await getHtml(true); } finally { doc = saved; }
+  return { html, meta: d.meta || {}, text: d.type === 'txt' ? d.text : null };
+}
+async function htmlToFile(fmt, html, title, author, plainText) {
+  if (fmt === 'epub') return new Blob([writeEpub({ title, author, html })], { type: MIME.epub });
+  if (fmt === 'fb2') return new Blob([writeFb2({ title, author, html })], { type: MIME.fb2 });
+  if (fmt === 'docx') return buildDocx({ html });
+  if (fmt === 'txt') return textBlob(plainText ?? htmlToText(html));
+  throw new Error('неизвестный формат');
+}
+async function runMerge() {
+  const fmt = mergeFmt, single = mergeMode === 'one';
   const files = [...mergeFiles], errors = [], results = [];
-  let out = single ? await PDFDocument.create() : null;
+  const title = ($('mergeTitle').value || '').trim() || (files.length === 1 ? baseOf(files[0].name) : 'Объединённый документ');
   try {
-    for (let i = 0; i < files.length; i++) {
-      busy(true, `Обрабатываю ${i + 1} из ${files.length}: ${files[i].name}`);
-      if (!single) out = await PDFDocument.create();
-      try { await addFileToPdf(out, files[i], PDFDocument); } catch (e) { console.error(e); errors.push(files[i].name); continue; }
-      if (!single) results.push({ blob: new Blob([await out.save()], { type: MIME.pdf }), name: files[i].name.replace(/(\.fb2)?\.[^.]+$/i, '') + '.pdf' });
-    }
-    if (single) {
-      if (!out.getPageCount()) throw new Error('не удалось обработать ни один файл');
-      busy(true, 'Сохраняю PDF…');
-      results.push({ blob: new Blob([await out.save()], { type: MIME.pdf }), name: (files.length === 1 ? files[0].name.replace(/\.[^.]+$/, '') : 'Объединённый документ') + '.pdf' });
+    if (fmt === 'pdf') {
+      const { PDFDocument } = await import('pdf-lib');
+      let out = single ? await PDFDocument.create() : null;
+      for (let i = 0; i < files.length; i++) {
+        busy(true, `Обрабатываю ${i + 1} из ${files.length}: ${files[i].name}`);
+        if (!single) out = await PDFDocument.create();
+        try { await addFileToPdf(out, files[i], PDFDocument); } catch (e) { console.error(e); errors.push(files[i].name); continue; }
+        if (!single) results.push({ blob: new Blob([await out.save()], { type: MIME.pdf }), name: baseOf(files[i].name) + '.pdf' });
+      }
+      if (single) {
+        if (!out.getPageCount()) throw new Error('не удалось обработать ни один файл');
+        busy(true, 'Сохраняю PDF…');
+        if (title) out.setTitle(title);
+        results.push({ blob: new Blob([await out.save()], { type: MIME.pdf }), name: title + '.pdf' });
+      }
+    } else {
+      const parts = [];
+      for (let i = 0; i < files.length; i++) {
+        busy(true, `Обрабатываю ${i + 1} из ${files.length}: ${files[i].name}`);
+        let r;
+        try { r = await fileToHtml(files[i]); } catch (e) { console.error(e); errors.push(files[i].name); continue; }
+        const name = baseOf(files[i].name);
+        if (!single) {
+          busy(true, `Создаю ${i + 1} из ${files.length}…`);
+          results.push({ blob: await htmlToFile(fmt, r.html, r.meta.title || name, r.meta.author || '', r.text), name: name + '.' + fmt });
+        } else parts.push({ name, ...r });
+      }
+      if (single) {
+        if (!parts.length) throw new Error('не удалось обработать ни один файл');
+        busy(true, `Создаю ${FMT_NAME[fmt]}…`);
+        const head = (p) => `<h1>${esc(p.meta.title || p.name)}</h1>`;
+        let blob;
+        if (fmt === 'txt') blob = textBlob(parts.map((p) => `===== ${p.meta.title || p.name} =====\n\n` + (p.text ?? htmlToText(p.html))).join('\n\n\n'));
+        else if (fmt === 'docx') blob = await buildDocx({ html: parts.map((p, i) => (i ? '<hr>' : '') + head(p) + p.html).join('') });
+        else {
+          // главы книги: заголовки внутри файлов опускаем на уровень ниже, чтобы главой был сам файл
+          const demote = (h) => h.replace(/<(\/?)h([1-5])(\s|>)/gi, (m, sl, n, t) => `<${sl}h${Math.min(6, +n + 2)}${t}`);
+          const authors = [...new Set(parts.map((p) => p.meta.author).filter(Boolean))];
+          blob = await htmlToFile(fmt, parts.map((p) => head(p) + (parts.length > 1 ? demote(p.html) : p.html)).join(''), title, authors.join(', '));
+        }
+        results.push({ blob, name: title + '.' + fmt });
+      }
     }
   } finally { busy(false); }
   if (!results.length) throw new Error('не удалось обработать файлы');
   await deliver(results);
   if (errors.length) toast('Пропущены файлы: ' + errors.join(', '));
 }
-$('mergeOne').onclick = () => runMerge(true).catch(fail);
-$('mergeEach').onclick = () => runMerge(false).catch(fail);
+$('mergeGo').onclick = () => runMerge().catch(fail);
 
 // ---------- архивы ----------
 const ICON = { pdf: '📕', rich: '📘', xlsx: '📗', txt: '📄', image: '🖼️', archive: '📦' };

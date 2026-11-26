@@ -237,9 +237,7 @@ section.lp-sec{background-image:repeating-linear-gradient(to bottom,transparent 
 .floatbar{position:absolute;left:50%;transform:translateX(-50%);bottom:100px;z-index:21;display:flex;align-items:center;gap:6px;background:rgba(30,32,40,.92);color:#fff;border-radius:22px;padding:4px 6px 4px 14px;font-size:13px;box-shadow:0 2px 10px rgba(0,0,0,.3)}
 .floatbar button{border:0;background:rgba(255,255,255,.12);color:#fff;width:34px;height:34px;border-radius:17px;font-size:17px}
 .floatbar b{min-width:34px;text-align:center}
-#ttsbar{bottom:146px}
 body.immersive #autobar{bottom:16px}
-body.immersive #ttsbar{bottom:62px}
 
 /* полный экран */
 body.immersive #topbar,body.immersive #toolbar,body.immersive #readbar,body.immersive #zoombar,body.immersive #wordStatus,body.immersive .note{display:none!important}
@@ -295,7 +293,6 @@ html::after{background:#000;opacity:var(--dim,0)}
 .rs-c select + select{margin-top:6px}
 #tsVoice{flex-basis:100%}
 .ts-dict{width:100%;min-height:200px;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:15px;font-family:inherit}
-#ttsbar{padding:4px 6px;gap:4px}
 
 /* ---------- главный экран: продолжить / история ---------- */
 .home-row{display:flex;gap:10px;margin:0 0 14px}
@@ -331,3 +328,33 @@ body.rtheme .floatbar{background:color-mix(in srgb,var(--rfg) 85%,var(--rbg));co
 body.rtheme .floatbar button{color:var(--rbg)}
 body.rtheme #findbar input{background:var(--rbg);color:var(--rfg);border-color:var(--bline)}
 body.rtheme .rb-btns button:active,body.rtheme #zoombar button:active{background:var(--bline)}
+
+/* ---------- панель «Вслух» ---------- */
+#ttspanel{flex-shrink:0;position:relative;background:#fff;border-top:1px solid var(--line);padding:14px 8px calc(6px + env(safe-area-inset-bottom));box-shadow:0 -4px 14px rgba(0,0,0,.08)}
+.tp-grip{position:absolute;left:50%;top:-16px;transform:translateX(-50%);width:54px;height:28px;border-radius:14px;border:1px solid var(--line);background:#fff;font-size:13px;color:var(--muted);box-shadow:0 -2px 6px rgba(0,0,0,.08)}
+.tp-ctrl{display:flex;align-items:center;justify-content:space-between;gap:2px}
+.tp-ctrl button{border:0;background:none;font-size:24px;width:44px;height:48px;border-radius:12px;color:var(--text)}
+.tp-ctrl button:active{background:#eef2fb}
+.tp-ctrl .tp-x{font-size:18px;color:var(--muted)}
+.tp-ctrl .tp-play{width:64px;height:64px;border-radius:32px;background:var(--blue);color:#fff;font-size:28px}
+.tp-ctrl .tp-play.on{background:#e8590c}
+.tp-more{display:none;padding-top:6px}
+#ttspanel.open .tp-more{display:block}
+.tp-btns{display:flex;gap:8px;margin:6px 0}
+.tp-btns button{flex:1;height:44px;border-radius:22px;border:1px solid var(--line);background:#f6f7fa;font-size:14px;font-weight:600;color:var(--text)}
+.tp-sl{margin:6px 2px}
+.tp-l{text-align:center;font-size:13px;color:var(--muted)}
+.tp-r{display:flex;align-items:center;gap:8px}
+.tp-r input{flex:1;accent-color:var(--blue)}
+.tp-r button{width:40px;height:40px;border-radius:20px;border:1px solid var(--line);background:#fff;font-size:20px;color:var(--text)}
+.tp-status{text-align:center;font-size:12px;color:var(--muted);margin-top:4px;display:flex;flex-direction:column;gap:1px}
+.tp-status small{font-size:11px;opacity:.8}
+body.ttsmode #readbar,body.ttsmode #zoombar,body.ttsmode #autobar{display:none!important}
+::highlight(tts){background-color:rgba(255,193,7,.55);color:inherit}
+.tts-cur{background:rgba(255,213,79,.18)!important;box-shadow:0 0 0 3px rgba(255,213,79,.18)}
+body.rtheme #ttspanel,body.rtheme .tp-grip{background:var(--bar);border-color:var(--bline);color:var(--rfg)}
+body.rtheme .tp-ctrl button,body.rtheme .tp-btns button,body.rtheme .tp-r button{color:var(--rfg);background:transparent;border-color:var(--bline)}
+body.rtheme .tp-ctrl .tp-play{background:color-mix(in srgb,var(--rfg) 75%,var(--rbg));color:var(--rbg)}
+body.rtheme .tp-l,body.rtheme .tp-status,body.rtheme .tp-ctrl .tp-x{color:color-mix(in srgb,var(--rfg) 70%,var(--rbg))}
+body.rtheme .tp-r input{accent-color:color-mix(in srgb,var(--rfg) 65%,var(--rbg))}
+#content.reader.themed .docx-wrapper.reflow>section.docx .tts-cur{background-color:rgba(255,213,79,.2)!important}

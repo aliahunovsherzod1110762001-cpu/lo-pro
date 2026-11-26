@@ -1,0 +1,1032 @@
+// Lo Pro Документ — просмотр, редактирование и конвертация документов
+import * as pdfjsLib from 'pdfjs-dist';
+import * as XLSX from 'xlsx-js-style';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Filesystem, Directory } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
+import { createEvaluator, addr, numToCol, colToNum } from './formula.js';
+import { esc, readDoc, readEpub, writeEpub, readFb2, writeFb2, zipList, makeZip, rarList } from './formats.js';
+import { buildDocx } from './docx-writer.js';
+import { cellCss, mergeMap, sheetHtml, sheetToWs as sheetToWsStyled, domTableToSheet, insertRow, deleteRow, insertCol, deleteCol, ptToPx } from './sheet.js';
+import { pdfToSheet } from './pdftable.js';
+import { readXlsxStyles } from './xlsxstyles.js';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
+
+const $ = (id) => document.getElementById(id);
+const isNative = Capacitor.isNativePlatform();
+const APP_VERSION = '1.4';
+
+// ---------- состояние ----------
+// doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
+// type: txt | rich | xlsx | pdf | image | archive ; kind = исходный формат
+let doc = null;
+let editing = false;
+let dirty = false;
+let activeSheet = 0;
+let sel = { r: 0, c: 0 };
+const stack = []; // для возврата в архив
+
+const EXT = {
+  pdf: ['pdf', 'pdf'], docx: ['rich', 'docx'], doc: ['rich', 'doc'], epub: ['rich', 'epub'], fb2: ['rich', 'fb2'],
+  xlsx: ['xlsx', 'xlsx'], xls: ['xlsx', 'xlsx'], xlsm: ['xlsx', 'xlsx'], ods: ['xlsx', 'xlsx'], csv: ['xlsx', 'csv'],
+  txt: ['txt', 'txt'], md: ['txt', 'txt'], json: ['txt', 'txt'], log: ['txt', 'txt'], xml: ['txt', 'txt'], html: ['txt', 'txt'], htm: ['txt', 'txt'], ini: ['txt', 'txt'], rtf: ['txt', 'txt'],
+  jpg: ['image', 'image'], jpeg: ['image', 'image'], png: ['image', 'image'], webp: ['image', 'image'], bmp: ['image', 'image'], gif: ['image', 'image'],
+  zip: ['archive', 'zip'], rar: ['archive', 'rar'],
+};
+
+// ---------- UI-утилиты ----------
+function busy(on, text = 'Подождите…') { $('busyText').textContent = text; $('busy').classList.toggle('hidden', !on); }
+let toastTimer;
+function toast(msg, action) {
+  const t = $('toast'); t.innerHTML = '';
+  const s = document.createElement('span'); s.textContent = msg; t.appendChild(s);
+  if (action) { const b = document.createElement('button'); b.textContent = action.label; b.onclick = () => { t.classList.add('hidden'); action.fn(); }; t.appendChild(b); }
+  t.classList.remove('hidden'); clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add('hidden'), action ? 7000 : 3500);
+}
+function sheetMenu(title, items) {
+  $('sheetTitle').textContent = title;
+  const box = $('sheetItems'); box.innerHTML = '';
+  for (const it of items) {
+    const b = document.createElement('button'); b.className = 'sheet-item';
+    b.innerHTML = `<span class="ic">${it.icon}</span><span>${esc(it.label)}${it.hint ? `<small>${esc(it.hint)}</small>` : ''}</span>`;
+    b.onclick = async () => { closeSheet(); try { await it.fn(); } catch (e) { fail(e); } };
+    box.appendChild(b);
+  }
+  $('sheet').classList.remove('hidden');
+}
+function closeSheet() { $('sheet').classList.add('hidden'); }
+function fail(e) { console.error(e); busy(false); toast('Ошибка: ' + (e && e.message ? e.message : e)); }
+const fmtSize = (n) => (n < 1024 ? n + ' Б' : n < 1048576 ? (n / 1024).toFixed(1) + ' КБ' : (n / 1048576).toFixed(1) + ' МБ');
+
+// ---------- сохранение файлов ----------
+function blobToBase64(blob) {
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(blob); });
+}
+// После конвертации/сохранения: меню «Поделиться / Сохранить в… / Открыть»
+const FileSaver = registerPlugin('FileSaver');
+const extOf = (n) => n.split('.').pop().toLowerCase();
+const mimeOf = (n) => (MIME[extOf(n)] || (EXT[extOf(n)]?.[0] === 'image' ? 'image/' + extOf(n).replace('jpg', 'jpeg') : 'application/octet-stream')).split(';')[0];
+const cleanName = (n) => n.replace(/[\\/:*?"<>|]/g, '_');
+async function saveBlob(blob, filename) { return deliver([{ blob, name: filename }]); }
+async function deliver(files) {
+  files = files.map((f) => ({ ...f, name: cleanName(f.name) }));
+  const title = files.length === 1 ? '✅ Готово: ' + files[0].name : `✅ Готово: файлов ${files.length}`;
+  const one = files.length === 1 ? files[0] : null;
+  const canOpen = one && EXT[extOf(one.name)] && extOf(one.name) !== extOf(doc?.name || '');
+  if (!isNative) {
+    const download = () => files.forEach((f, i) => setTimeout(() => {
+      const url = URL.createObjectURL(f.blob); const a = document.createElement('a'); a.href = url; a.download = f.name;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }, i * 300));
+    const items = [{ icon: '💾', label: 'Скачать', fn: download }];
+    if (canOpen) items.push({ icon: '👁️', label: 'Открыть результат', fn: () => openResult(one) });
+    return sheetMenu(title, items);
+  }
+  busy(true, 'Подготавливаю файл…');
+  try { await Filesystem.rmdir({ path: 'out', directory: Directory.Cache, recursive: true }); } catch (e) { /* папки ещё нет */ }
+  const written = [];
+  for (const f of files) {
+    busy(true, files.length > 1 ? `Подготавливаю файл ${written.length + 1} из ${files.length}…` : 'Подготавливаю файл…');
+    const r = await writeBlobNative('out/' + f.name, Directory.Cache, f.blob);
+    written.push({ uri: r.uri, path: decodeURIComponent(r.uri.replace(/^file:\/\//, '')), name: f.name, mime: mimeOf(f.name) });
+  }
+  busy(false);
+  const items = [
+    { icon: '📤', label: 'Поделиться / отправить', hint: 'Telegram, почта, Google Диск…', fn: () => Share.share({ title: files.length === 1 ? files[0].name : 'Файлы', files: written.map((w) => w.uri), dialogTitle: 'Отправить' }).catch(() => {}) },
+    { icon: '📁', label: one ? 'Сохранить в…' : 'Сохранить в папку…', hint: 'выберите папку на телефоне', fn: async () => {
+      const r = one ? await FileSaver.saveAs({ path: written[0].path, name: one.name, mime: written[0].mime }) : await FileSaver.saveToFolder({ files: written.map(({ path, name, mime }) => ({ path, name, mime })) });
+      if (!r.cancelled) toast(one ? 'Файл сохранён' : `Сохранено файлов: ${r.saved}`);
+    } },
+    { icon: '📥', label: 'Быстро сохранить в «Документы»', hint: 'папка Документы/Lo Pro', fn: async () => {
+      busy(true, 'Сохраняю…');
+      try { for (const f of files) await writeBlobNative('Lo Pro/' + f.name, Directory.Documents, f.blob); } finally { busy(false); }
+      toast('Сохранено в Документы/Lo Pro');
+    } },
+  ];
+  if (canOpen) items.push({ icon: '👁️', label: 'Открыть результат', hint: 'посмотреть или изменить', fn: () => openResult(one) });
+  sheetMenu(title, items);
+}
+async function openResult(f) {
+  if (doc) stack.push(doc);
+  try { await openFile(new File([f.blob], f.name)); } catch (e) { doc = stack.pop(); fail(e); }
+}
+const CHUNK = 3 * 256 * 1024; // 768 КБ за раз
+async function writeBlobNative(path, directory, blob) {
+  if (!blob.size) return Filesystem.writeFile({ path, data: '', directory, recursive: true });
+  let r;
+  for (let off = 0; off < blob.size; off += CHUNK) {
+    const data = await blobToBase64(blob.slice(off, off + CHUNK));
+    if (off === 0) r = await Filesystem.writeFile({ path, data, directory, recursive: true });
+    else await Filesystem.appendFile({ path, data, directory });
+  }
+  return r;
+}
+const MIME = {
+  pdf: 'application/pdf', txt: 'text/plain;charset=utf-8', csv: 'text/csv;charset=utf-8', html: 'text/html;charset=utf-8',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', png: 'image/png',
+  epub: 'application/epub+zip', fb2: 'application/x-fictionbook+xml', zip: 'application/zip',
+};
+const textBlob = (s, type = 'txt') => new Blob(['﻿' + s], { type: MIME[type] });
+
+// ---------- открытие ----------
+$('fileInput').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) { stack.length = 0; openFile(f).catch(fail); } });
+$('newTextBtn').onclick = () => { stack.length = 0; doc = { name: 'Новый текст.txt', base: 'Новый текст', kind: 'txt', type: 'txt', text: '' }; showViewer(); setEditing(true); };
+$('newDocBtn').onclick = () => { stack.length = 0; doc = { name: 'Новый документ.docx', base: 'Новый документ', kind: 'docx', type: 'rich', html: '<h1>Заголовок</h1><p>Начните печатать…</p>' }; showViewer(); setEditing(true); };
+$('newSheetBtn').onclick = () => { stack.length = 0; doc = { name: 'Новая таблица.xlsx', base: 'Новая таблица', kind: 'xlsx', type: 'xlsx', sheets: [{ name: 'Лист1', rows: [] }] }; activeSheet = 0; showViewer(); };
+$('zipInput').addEventListener('change', async (e) => {
+  const files = [...e.target.files]; e.target.value = '';
+  if (!files.length) return;
+  try {
+    busy(true, 'Создаю ZIP-архив…');
+    const entries = await Promise.all(files.map(async (f) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+    const out = makeZip(entries); busy(false);
+    await saveBlob(new Blob([out], { type: MIME.zip }), (files.length === 1 ? files[0].name.replace(/\.[^.]+$/, '') : 'Архив') + '.zip');
+  } catch (err) { fail(err); }
+});
+
+async function openFile(file) {
+  busy(true, 'Открываю файл…');
+  const d = await loadDoc(file);
+  if (d.type === 'xlsx') activeSheet = 0;
+  doc = d; busy(false); sel = { r: 0, c: 0 };
+  showViewer();
+}
+// Читает файл в объект документа (без показа на экране)
+async function loadDoc(file) {
+  const lower = file.name.toLowerCase();
+  const ext = lower.split('.').pop();
+  let [type, kind] = EXT[ext] || (file.type.startsWith('image/') ? ['image', 'image'] : file.type.startsWith('text/') ? ['txt', 'txt'] : [null]);
+  if (!type) throw new Error('Этот формат не поддерживается: .' + ext);
+  const buffer = await file.arrayBuffer();
+  const d = { name: file.name, base: file.name.replace(/(\.fb2)?\.[^.]+$/i, ''), kind, type, buffer, meta: {} };
+  if (kind === 'docx') {
+    const mammoth = (await import('mammoth/mammoth.browser.js')).default;
+    d.html = (await mammoth.convertToHtml({ arrayBuffer: buffer })).value || '<p></p>';
+  } else if (kind === 'doc') {
+    d.html = readDoc(buffer);
+  } else if (kind === 'epub') {
+    const r = readEpub(buffer); d.html = r.html; d.meta = { title: r.title, author: r.author };
+  } else if (kind === 'fb2') {
+    const r = readFb2(buffer); d.html = r.html; d.meta = { title: r.title, author: r.author };
+  } else if (type === 'xlsx') {
+    const wb = ext === 'csv' ? XLSX.read(decodeText(buffer), { type: 'string' }) : XLSX.read(buffer, { type: 'array', cellDates: true, cellFormula: true, sheetStubs: true });
+    let styles = {};
+    if (/^xls[xm]$/.test(ext)) { try { styles = readXlsxStyles(buffer); } catch (e) { console.warn('styles', e); } }
+    d.sheets = wb.SheetNames.map((n) => ({ name: n, rows: sheetToRows(wb.Sheets[n]), st: styles[n]?.st || [], colW: styles[n]?.colW || [], rowH: styles[n]?.rowH || [], merges: wb.Sheets[n]['!merges'] || [] }));
+  } else if (type === 'txt') {
+    d.text = decodeText(buffer);
+  } else if (type === 'pdf') {
+    d.pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buffer.slice(0)) }).promise;
+  } else if (type === 'image') {
+    d.url = URL.createObjectURL(new Blob([buffer], { type: file.type || 'image/' + ext }));
+  } else if (type === 'archive') {
+    d.entries = kind === 'zip' ? zipList(buffer) : await rarList(buffer);
+  }
+  return d;
+}
+function decodeText(buffer) {
+  const u = new Uint8Array(buffer);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(u).replace(/^﻿/, ''); }
+  catch { return new TextDecoder('windows-1251').decode(u); }
+}
+function sheetToRows(ws) {
+  const rows = [];
+  if (!ws || !ws['!ref']) return rows;
+  const R = XLSX.utils.decode_range(ws['!ref']);
+  for (let r = R.s.r; r <= R.e.r; r++) {
+    for (let c = R.s.c; c <= R.e.c; c++) {
+      const cell = ws[XLSX.utils.encode_cell({ r, c })]; if (!cell || (cell.t === 'z' && !cell.f)) continue;
+      let v;
+      if (cell.f) v = '=' + cell.f;
+      else if (cell.t === 'n' && !(cell.z && /[dmyhs]/i.test(String(cell.z)) && !/^0/.test(cell.z))) v = String(cell.v);
+      else if (cell.t === 'b') v = cell.v ? 'TRUE' : 'FALSE';
+      else v = cell.w ?? String(cell.v ?? '');
+      (rows[r - R.s.r] ||= [])[c - R.s.c] = v;
+    }
+  }
+  for (let i = 0; i < rows.length; i++) rows[i] ||= [];
+  return rows;
+}
+
+// ---------- экраны ----------
+function showHome() {
+  $('merge').classList.add('hidden'); $('about').classList.add('hidden'); $('aboutBtn').classList.remove('hidden');
+  doc = null; editing = false; dirty = false; stack.length = 0;
+  $('viewer').classList.add('hidden'); $('home').classList.remove('hidden');
+  $('backBtn').classList.add('hidden'); $('title').textContent = 'Lo Pro Документ';
+}
+// ---------- О программе ----------
+let licLoaded = false;
+async function showAbout() {
+  $('home').classList.add('hidden'); $('viewer').classList.add('hidden'); $('about').classList.remove('hidden');
+  $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden');
+  $('title').textContent = 'О программе'; $('about').scrollTop = 0;
+  let ver = APP_VERSION;
+  if (isNative) { try { ver = (await (await import('@capacitor/app')).App.getInfo()).version || ver; } catch (e) { /* */ } }
+  $('aboutVer').textContent = 'Версия ' + ver; $('aboutVer2').textContent = ver;
+  if (licLoaded) return;
+  try {
+    const { items, texts } = await (await fetch('./licenses.json')).json();
+    const box = $('licList'); box.innerHTML = '';
+    for (const [grp, title] of [['js', 'Библиотеки приложения'], ['android', 'Компоненты Android']]) {
+      const h = document.createElement('div'); h.className = 'lic-group'; h.textContent = title; box.appendChild(h);
+      for (const it of items.filter((x) => x.group === grp)) {
+        const d = document.createElement('details'); d.className = 'lic';
+        d.innerHTML = `<summary><span class="n">${esc(it.name)}${it.version ? ' <i>' + esc(it.version) + '</i>' : ''}</span><span class="l">${esc(it.license)}</span><small>${esc(it.what)}</small></summary>`
+          + (it.url ? `<div class="u">${esc(it.url)}</div>` : '') + `<pre>${esc(texts[it.text])}</pre>`;
+        box.appendChild(d);
+      }
+    }
+    licLoaded = true;
+  } catch (e) { $('licList').textContent = 'Не удалось загрузить список лицензий'; }
+}
+$('aboutBtn').onclick = showAbout;
+
+$('backBtn').onclick = () => {
+  if (!$('about').classList.contains('hidden') || !$('merge').classList.contains('hidden')) return showHome();
+  if (dirty && !confirm('Есть несохранённые изменения. Выйти без сохранения?')) return;
+  if (stack.length) { doc = stack.pop(); showViewer(); } else showHome();
+};
+function showViewer() {
+  $('merge').classList.add('hidden'); $('about').classList.add('hidden'); $('aboutBtn').classList.add('hidden');
+  editing = false; dirty = false; zoom = 1; baseW = 0;
+  $('zoombar').classList.toggle('hidden', doc.type === 'archive');
+  $('home').classList.add('hidden'); $('viewer').classList.remove('hidden');
+  $('backBtn').classList.remove('hidden');
+  $('title').textContent = doc.name;
+  const canEdit = doc.type === 'txt' || doc.type === 'rich';
+  $('editBtn').classList.toggle('hidden', !canEdit);
+  $('saveBtn').classList.toggle('hidden', doc.type === 'archive');
+  $('convertBtn').textContent = doc.type === 'archive' ? '📦 Действия' : '🔄 Конвертировать';
+  render();
+}
+function setEditing(on) {
+  editing = on;
+  if (doc.type === 'rich') { const d = document.querySelector('.docx'); if (d) { d.contentEditable = on; d.classList.toggle('editing', on); $('fmtbar').classList.toggle('hidden', !on); if (on) d.focus(); } updateEditBtn(); return; }
+  render();
+}
+function updateEditBtn() { $('editBtn').classList.toggle('active', editing); $('editBtn').textContent = editing ? '✅ Готово' : '✏️ Изменить'; }
+$('editBtn').onclick = () => setEditing(!editing);
+
+async function render() {
+  const c = $('content'); c.innerHTML = ''; c.className = '';
+  $('sheetTabs').classList.toggle('hidden', doc.type !== 'xlsx');
+  $('xlbar').classList.toggle('hidden', doc.type !== 'xlsx');
+  $('fmtbar').classList.toggle('hidden', !(doc.type === 'rich' && editing));
+  updateEditBtn();
+  if (doc.type === 'txt') {
+    const ta = document.createElement('textarea'); ta.className = 'txt'; ta.value = doc.text;
+    ta.readOnly = !editing; ta.spellcheck = false;
+    ta.oninput = () => { doc.text = ta.value; dirty = true; };
+    c.appendChild(ta); if (editing) ta.focus();
+  } else if (doc.type === 'rich') {
+    if (doc.meta && (doc.meta.title || doc.meta.author)) {
+      const n = document.createElement('div'); n.className = 'note book';
+      n.innerHTML = `📖 <b>${esc(doc.meta.title || doc.base)}</b>${doc.meta.author ? ' — ' + esc(doc.meta.author) : ''}`;
+      c.appendChild(n);
+    }
+    if (doc.kind === 'doc') { const n = document.createElement('div'); n.className = 'note'; n.textContent = 'Старый формат .doc: показан текст и таблицы без оформления. Сохранение будет в .docx.'; c.appendChild(n); }
+    const d = document.createElement('div'); d.className = 'docx' + (editing ? ' editing' : '');
+    d.innerHTML = doc.html; d.contentEditable = editing;
+    d.oninput = () => { doc.html = d.innerHTML; dirty = true; };
+    c.appendChild(d);
+  } else if (doc.type === 'xlsx') {
+    renderSheetTabs(); renderGrid();
+  } else if (doc.type === 'image') {
+    const img = document.createElement('img'); img.className = 'imgview'; img.src = doc.url; c.appendChild(img);
+  } else if (doc.type === 'archive') {
+    renderArchive(c);
+  } else if (doc.type === 'pdf') {
+    const note = document.createElement('div'); note.className = 'note';
+    note.textContent = `Страниц: ${doc.pdf.numPages}. Чтобы изменить текст PDF: «Конвертировать» → «Редактировать как текст» или «В Word».`;
+    c.appendChild(note);
+    const width = Math.min(c.clientWidth - 24, 900);
+    const pdf = doc.pdf;
+    const box = document.createElement('div'); box.className = 'pdfpages'; c.appendChild(box);
+    applyZoom();
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      if (!doc || doc.pdf !== pdf) return;
+      const vp1 = page.getViewport({ scale: 1 });
+      const wrap = document.createElement('div'); wrap.className = 'page'; wrap.style.width = width + 'px';
+      const cv = document.createElement('canvas'); cv.style.aspectRatio = vp1.width + ' / ' + vp1.height;
+      cv.dataset.page = i; cv.dataset.css = width;
+      wrap.appendChild(cv); box.appendChild(wrap);
+      await renderPdfPage(page, cv, width, zoom);
+    }
+  }
+  applyZoom();
+}
+async function renderPdfPage(page, cv, cssWidth, z) {
+  const vp1 = page.getViewport({ scale: 1 });
+  const res = Math.min(4, Math.max(1, z) * (window.devicePixelRatio || 1));
+  const vp = page.getViewport({ scale: (cssWidth / vp1.width) * res });
+  if (cv._task) { try { cv._task.cancel(); } catch (e) { /* */ } }
+  const tmp = document.createElement('canvas'); tmp.width = vp.width; tmp.height = vp.height;
+  cv._task = page.render({ canvasContext: tmp.getContext('2d'), viewport: vp });
+  try { await cv._task.promise; } catch (e) { return; }
+  cv.width = tmp.width; cv.height = tmp.height; cv.getContext('2d').drawImage(tmp, 0, 0);
+  cv.dataset.res = res;
+}
+
+// ---------- масштаб ----------
+let zoom = 1;
+const ZMIN = 0.3, ZMAX = 4;
+const STEPS = [0.3, 0.4, 0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4];
+function zoomTarget() {
+  const c = $('content');
+  return { txt: c.querySelector('textarea.txt'), rich: c.querySelector('.docx'), xlsx: c.querySelector('table.grid'), pdf: c.querySelector('.pdfpages'), image: c.querySelector('.imgview') }[doc?.type] || null;
+}
+let baseW = 0, pdfTimer;
+function applyZoom() {
+  if (!doc) return;
+  $('zoomLabel').textContent = Math.round(zoom * 100) + '%';
+  const t = zoomTarget(); if (!t) return;
+  t.style.transform = '';
+  if (doc.type === 'txt') { t.style.fontSize = (15 * zoom) + 'px'; return; }
+  if (doc.type === 'image') { t.style.maxWidth = zoom === 1 ? '' : 'none'; t.style.width = zoom === 1 ? '' : Math.round(($('content').clientWidth - 24) * zoom) + 'px'; return; }
+  if (doc.type === 'rich') {
+    if (zoom === 1) { t.style.width = ''; t.style.zoom = ''; baseW = 0; return; }
+    if (!baseW) baseW = t.getBoundingClientRect().width / (parseFloat(t.style.zoom) || 1);
+    t.style.width = baseW + 'px'; t.style.maxWidth = 'none'; t.style.zoom = zoom; return;
+  }
+  t.style.zoom = zoom === 1 ? '' : zoom;
+  if (doc.type === 'pdf') {
+    clearTimeout(pdfTimer);
+    pdfTimer = setTimeout(async () => { // перерисовка в высоком качестве после масштабирования
+      const pdf = doc?.pdf; if (!pdf) return;
+      const need = Math.min(4, Math.max(1, zoom) * (window.devicePixelRatio || 1));
+      for (const cv of document.querySelectorAll('.pdfpages canvas')) {
+        if (doc?.pdf !== pdf) return;
+        if (Math.abs((+cv.dataset.res || 0) - need) < 0.05) continue;
+        const r = cv.getBoundingClientRect();
+        if (r.bottom < -2000 || r.top > innerHeight + 2000) { cv.dataset.res = 0; continue; } // далёкие страницы — позже
+        await renderPdfPage(await pdf.getPage(+cv.dataset.page), cv, +cv.dataset.css, zoom);
+      }
+    }, 250);
+  }
+}
+function setZoom(z, anchor) {
+  const c = $('content');
+  const old = zoom; z = Math.min(ZMAX, Math.max(ZMIN, Math.round(z * 100) / 100));
+  if (z === old) return;
+  // сохраняем точку под пальцами/центром экрана
+  const rect = c.getBoundingClientRect();
+  const ax = anchor ? anchor.x - rect.left : 0, ay = anchor ? anchor.y - rect.top : 0;
+  const fx = (c.scrollLeft + ax) / old, fy = (c.scrollTop + ay) / old;
+  zoom = z; applyZoom();
+  c.scrollLeft = fx * z - ax; c.scrollTop = fy * z - ay;
+}
+$('zoomIn').onclick = () => setZoom(STEPS.find((s) => s > zoom + 0.001) ?? ZMAX);
+$('zoomOut').onclick = () => setZoom([...STEPS].reverse().find((s) => s < zoom - 0.001) ?? ZMIN);
+$('zoomLabel').onclick = () => setZoom(1);
+// масштаб двумя пальцами
+(() => {
+  const c = $('content'); let g = null;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  const mid = (t) => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 });
+  c.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 2 || !zoomTarget()) return;
+    const t = zoomTarget(), r = t.getBoundingClientRect(), m = mid(e.touches);
+    g = { d: dist(e.touches), z: zoom, m, t, ox: m.x - r.left, oy: m.y - r.top, k: 1 };
+    t.style.transformOrigin = `${g.ox / (doc.type === 'txt' ? 1 : (parseFloat(t.style.zoom) || 1))}px ${g.oy / (doc.type === 'txt' ? 1 : (parseFloat(t.style.zoom) || 1))}px`;
+  }, { passive: true });
+  c.addEventListener('touchmove', (e) => {
+    if (!g || e.touches.length !== 2) return;
+    e.preventDefault();
+    const z = Math.min(ZMAX, Math.max(ZMIN, g.z * dist(e.touches) / g.d));
+    g.k = z / g.z; g.t.style.transform = `scale(${g.k})`;
+  }, { passive: false });
+  const end = () => { if (!g) return; const s = g; g = null; s.t.style.transform = ''; setZoom(s.z * s.k, s.m); };
+  c.addEventListener('touchend', (e) => { if (e.touches.length < 2) end(); });
+  c.addEventListener('touchcancel', end);
+})();
+
+
+// ---------- Несколько файлов → PDF ----------
+let mergeFiles = [];
+function showMerge() {
+  doc = null; stack.length = 0;
+  $('home').classList.add('hidden'); $('viewer').classList.add('hidden'); $('about').classList.add('hidden'); $('merge').classList.remove('hidden');
+  $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden');
+  $('title').textContent = 'Файлы → PDF';
+  renderMerge();
+}
+function renderMerge() {
+  const box = $('mergeList'); box.innerHTML = '';
+  if (!mergeFiles.length) box.innerHTML = '<div class="muted" style="padding:14px">Файлы не выбраны</div>';
+  mergeFiles.forEach((f, i) => {
+    const ext = extOf(f.name);
+    const row = document.createElement('div'); row.className = 'mrow';
+    row.innerHTML = `<span class="ic">${ICON[(EXT[ext] || [])[0]] || '📎'}</span><span class="fn">${i + 1}. ${esc(f.name)}<small>${fmtSize(f.size)}</small></span>`
+      + `<button data-a="up" ${i ? '' : 'disabled'}>↑</button><button data-a="down" ${i < mergeFiles.length - 1 ? '' : 'disabled'}>↓</button><button data-a="del">✕</button>`;
+    row.onclick = (e) => {
+      const a = e.target.dataset?.a; if (!a) return;
+      if (a === 'up') [mergeFiles[i - 1], mergeFiles[i]] = [mergeFiles[i], mergeFiles[i - 1]];
+      if (a === 'down') [mergeFiles[i + 1], mergeFiles[i]] = [mergeFiles[i], mergeFiles[i + 1]];
+      if (a === 'del') mergeFiles.splice(i, 1);
+      renderMerge();
+    };
+    box.appendChild(row);
+  });
+  $('mergeOne').disabled = $('mergeEach').disabled = !mergeFiles.length;
+}
+$('mergeInput').addEventListener('change', (e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) { mergeFiles = f; showMerge(); } });
+$('mergeAdd').addEventListener('change', (e) => { mergeFiles.push(...e.target.files); e.target.value = ''; renderMerge(); });
+
+async function imageToJpeg(src) {
+  const url = typeof src === 'string' ? src : URL.createObjectURL(src);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('не удалось прочитать картинку')); i.src = url; });
+    const k = Math.min(1, 2480 / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement('canvas'); cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
+    const c = cv.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height); c.drawImage(img, 0, 0, cv.width, cv.height);
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.9));
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), w: cv.width, h: cv.height };
+  } finally { if (typeof src !== 'string') URL.revokeObjectURL(url); }
+}
+async function addImagePage(out, { bytes, w, h }) {
+  const img = await out.embedJpg(bytes);
+  const [pw, ph] = w > h ? [842, 595] : [595, 842], m = 20;
+  const k = Math.min((pw - 2 * m) / w, (ph - 2 * m) / h);
+  const page = out.addPage([pw, ph]);
+  page.drawImage(img, { x: (pw - w * k) / 2, y: (ph - h * k) / 2, width: w * k, height: h * k });
+}
+// Добавляет один файл (любого формата) страницами в PDF-документ out
+async function addFileToPdf(out, file, PDFDocument) {
+  const ext = extOf(file.name);
+  const type = (EXT[ext] || [file.type.startsWith('image/') ? 'image' : null])[0];
+  if (type === 'image') return addImagePage(out, await imageToJpeg(file));
+  if (type === 'archive') throw new Error('архив нельзя добавить в PDF');
+  const d = await loadDoc(file);
+  let pdfBytes;
+  if (d.type === 'pdf') pdfBytes = new Uint8Array(d.buffer);
+  else {
+    const saved = doc; let html;
+    doc = d; try { html = await getHtml(); } finally { doc = saved; }
+    pdfBytes = new Uint8Array(await (await canvasToPdf(await htmlToCanvas(html))).arrayBuffer());
+  }
+  try {
+    const src = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+    (await out.copyPages(src, src.getPageIndices())).forEach((p) => out.addPage(p));
+  } catch (e) { // защищённый или нестандартный PDF — добавляем страницы как картинки
+    const pdf = d.pdf || await pdfjsLib.getDocument({ data: pdfBytes }).promise;
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i); const vp = page.getViewport({ scale: 2 });
+      const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height;
+      const c = cv.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
+      await page.render({ canvasContext: c, viewport: vp }).promise;
+      const blob = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.9));
+      await addImagePage(out, { bytes: new Uint8Array(await blob.arrayBuffer()), w: cv.width, h: cv.height });
+    }
+  }
+}
+async function runMerge(single) {
+  const { PDFDocument } = await import('pdf-lib');
+  const files = [...mergeFiles], errors = [], results = [];
+  let out = single ? await PDFDocument.create() : null;
+  try {
+    for (let i = 0; i < files.length; i++) {
+      busy(true, `Обрабатываю ${i + 1} из ${files.length}: ${files[i].name}`);
+      if (!single) out = await PDFDocument.create();
+      try { await addFileToPdf(out, files[i], PDFDocument); } catch (e) { console.error(e); errors.push(files[i].name); continue; }
+      if (!single) results.push({ blob: new Blob([await out.save()], { type: MIME.pdf }), name: files[i].name.replace(/(\.fb2)?\.[^.]+$/i, '') + '.pdf' });
+    }
+    if (single) {
+      if (!out.getPageCount()) throw new Error('не удалось обработать ни один файл');
+      busy(true, 'Сохраняю PDF…');
+      results.push({ blob: new Blob([await out.save()], { type: MIME.pdf }), name: (files.length === 1 ? files[0].name.replace(/\.[^.]+$/, '') : 'Объединённый документ') + '.pdf' });
+    }
+  } finally { busy(false); }
+  if (!results.length) throw new Error('не удалось обработать файлы');
+  await deliver(results);
+  if (errors.length) toast('Пропущены файлы: ' + errors.join(', '));
+}
+$('mergeOne').onclick = () => runMerge(true).catch(fail);
+$('mergeEach').onclick = () => runMerge(false).catch(fail);
+
+// ---------- архивы ----------
+const ICON = { pdf: '📕', rich: '📘', xlsx: '📗', txt: '📄', image: '🖼️', archive: '📦' };
+function renderArchive(c) {
+  const n = document.createElement('div'); n.className = 'note';
+  n.textContent = `${doc.kind.toUpperCase()}-архив: файлов ${doc.entries.length}. Нажмите на файл, чтобы открыть его.`;
+  c.appendChild(n);
+  const list = document.createElement('div'); list.className = 'filelist';
+  doc.entries.forEach((e) => {
+    const ext = e.name.split('.').pop().toLowerCase();
+    const b = document.createElement('button'); b.className = 'fileitem';
+    b.innerHTML = `<span class="ic">${ICON[(EXT[ext] || [])[0]] || '📎'}</span><span class="fn">${esc(e.name)}<small>${fmtSize(e.size)}</small></span><span class="dl" title="Сохранить">💾</span>`;
+    b.onclick = (ev) => {
+      if (ev.target.classList.contains('dl')) { saveBlob(new Blob([e.data]), e.name.split('/').pop()).catch(fail); return; }
+      if (!EXT[ext]) { saveBlob(new Blob([e.data]), e.name.split('/').pop()).catch(fail); return; }
+      stack.push(doc);
+      openFile(new File([e.data], e.name.split('/').pop())).catch((err) => { doc = stack.pop(); fail(err); });
+    };
+    list.appendChild(b);
+  });
+  c.appendChild(list);
+}
+
+// ---------- Excel: таблица, формулы ----------
+let evaluator = null;
+const curRows = () => doc.sheets[activeSheet].rows;
+const rawAt = (r, c) => curRows()[r]?.[c] ?? '';
+const fmtVal = (v) => (typeof v === 'number' ? (Number.isInteger(v) ? String(v) : String(+v.toFixed(10)).replace('.', ',')) : String(v ?? ''));
+function setRaw(r, c, v) {
+  const rows = curRows();
+  while (rows.length <= r) rows.push([]);
+  while (rows[r].length <= c) rows[r].push('');
+  rows[r][c] = v; dirty = true;
+}
+const history = []; const future = [];
+function snapshot() { history.push(JSON.stringify(doc.sheets)); if (history.length > 50) history.shift(); future.length = 0; }
+function undo() { if (!history.length) return; future.push(JSON.stringify(doc.sheets)); doc.sheets = JSON.parse(history.pop()); activeSheet = Math.min(activeSheet, doc.sheets.length - 1); renderSheetTabs(); renderGrid(); }
+function redo() { if (!future.length) return; history.push(JSON.stringify(doc.sheets)); doc.sheets = JSON.parse(future.pop()); renderSheetTabs(); renderGrid(); }
+
+function renderSheetTabs() {
+  const t = $('sheetTabs'); t.innerHTML = '';
+  doc.sheets.forEach((s, i) => {
+    const b = document.createElement('button'); b.textContent = s.name; if (i === activeSheet) b.className = 'on';
+    b.onclick = () => { if (i === activeSheet) return sheetActions(); activeSheet = i; sel = { r: 0, c: 0 }; renderSheetTabs(); renderGrid(); };
+    t.appendChild(b);
+  });
+  const add = document.createElement('button'); add.textContent = '＋'; add.className = 'add'; add.title = 'Новый лист';
+  add.onclick = () => { snapshot(); let k = doc.sheets.length + 1; while (doc.sheets.some((s) => s.name === 'Лист' + k)) k++; doc.sheets.push({ name: 'Лист' + k, rows: [] }); activeSheet = doc.sheets.length - 1; dirty = true; renderSheetTabs(); renderGrid(); };
+  t.appendChild(add);
+}
+function sheetActions() {
+  sheetMenu('Лист «' + doc.sheets[activeSheet].name + '»', [
+    { icon: '✏️', label: 'Переименовать', fn: () => { const n = prompt('Новое имя листа', doc.sheets[activeSheet].name); if (n && n.trim()) { snapshot(); doc.sheets[activeSheet].name = n.trim().slice(0, 31); dirty = true; renderSheetTabs(); } } },
+    { icon: '📑', label: 'Дублировать', fn: () => { snapshot(); const s = doc.sheets[activeSheet]; doc.sheets.splice(activeSheet + 1, 0, { name: (s.name + ' (2)').slice(0, 31), rows: JSON.parse(JSON.stringify(s.rows)) }); activeSheet++; dirty = true; renderSheetTabs(); renderGrid(); } },
+    { icon: '🗑️', label: 'Удалить лист', fn: () => { if (doc.sheets.length < 2) return toast('Нельзя удалить единственный лист'); if (!confirm('Удалить лист?')) return; snapshot(); doc.sheets.splice(activeSheet, 1); activeSheet = Math.max(0, activeSheet - 1); dirty = true; renderSheetTabs(); renderGrid(); } },
+  ]);
+}
+let range = null; // выделенный диапазон {r1,c1,r2,c2}
+let extendMode = false;
+const curSheet = () => doc.sheets[activeSheet];
+function renderGrid() {
+  const c = $('content'); c.innerHTML = ''; c.className = 'gridwrap';
+  evaluator = createEvaluator(doc.sheets);
+  const S = curSheet(); S.st ||= []; S.colW ||= []; S.rowH ||= []; S.merges ||= [];
+  const rows = S.rows;
+  const nCols = Math.max(10, ...rows.map((r) => (r ? r.length + 2 : 0)), ...S.st.map((r) => (r ? r.length + 1 : 0)), S.colW.length, sel.c + 3);
+  const nRows = Math.max(40, rows.length + 15, S.st.length + 5, sel.r + 10);
+  const MAX = 3000;
+  const { covered, span } = mergeMap(S.merges);
+  let h = '<colgroup><col class="rhc">';
+  for (let j = 0; j < nCols; j++) h += `<col style="width:${S.colW[j] ? ptToPx(S.colW[j]) : 84}px">`;
+  h += '</colgroup><thead><tr><th class="corner"></th>';
+  for (let j = 0; j < nCols; j++) h += `<th data-col="${j}">${numToCol(j)}</th>`;
+  h += '</tr></thead><tbody>';
+  for (let i = 0; i < Math.min(nRows, MAX); i++) {
+    h += `<tr${S.rowH[i] ? ` style="height:${ptToPx(S.rowH[i])}px"` : ''}><th class="rh" data-row="${i}">${i + 1}</th>`;
+    for (let j = 0; j < nCols; j++) {
+      const k = i + ',' + j; if (covered.has(k)) continue;
+      const sp = span.get(k), st = S.st[i]?.[j];
+      const attrs = `data-r="${i}" data-c="${j}"${sp ? ` rowspan="${sp[0]}" colspan="${sp[1]}"` : ''}${st ? ` style="${cellCss(st)}"` : ''}`;
+      const raw = rows[i]?.[j];
+      if (raw === undefined || raw === '') { h += `<td ${attrs}></td>`; continue; }
+      const v = evaluator.get(activeSheet, i, j);
+      const nextEmpty = !sp && (rows[i]?.[j + 1] === undefined || rows[i]?.[j + 1] === '') && !covered.has(i + ',' + (j + 1));
+      const cls = (typeof v === 'number' ? 'num' : '') + (String(v).startsWith('#') ? ' err' : '') + (st?.wrap ? ' wrap' : nextEmpty && typeof v !== 'number' ? ' spill' : '');
+      h += `<td ${attrs} class="${cls}">${esc(fmtVal(v))}</td>`;
+    }
+    h += '</tr>';
+  }
+  const tbl = document.createElement('table'); tbl.className = 'grid'; tbl.innerHTML = h + '</tbody>';
+  let totalW = 40; for (let j = 0; j < nCols; j++) totalW += S.colW[j] ? ptToPx(S.colW[j]) : 84;
+  tbl.style.width = totalW + 'px';
+  tbl.onclick = (e) => {
+    const td = e.target.closest('td');
+    if (td) {
+      const r = +td.dataset.r, col = +td.dataset.c;
+      if (extendMode) { range = { r1: Math.min(sel.r, r), c1: Math.min(sel.c, col), r2: Math.max(sel.r, r), c2: Math.max(sel.c, col) }; paintRange(); return; }
+      if (sel.r === r && sel.c === col && !range) $('fx').focus(); else select(r, col);
+      return;
+    }
+    const th = e.target.closest('th[data-row],th[data-col]');
+    if (th) { // строка или столбец целиком
+      const used = Math.max(1, ...rows.map((r) => { if (!r) return 0; let n = r.length; while (n && (r[n - 1] === '' || r[n - 1] == null)) n--; return n; }), ...S.st.map((r) => (r ? r.length : 0)), S.colW.length);
+      const last = used - 1, lastR = Math.max(rows.length, S.st.length, 1) - 1;
+      if (th.dataset.row != null) { select(+th.dataset.row, 0); range = { r1: +th.dataset.row, c1: 0, r2: +th.dataset.row, c2: last }; }
+      else { select(0, +th.dataset.col); range = { r1: 0, c1: +th.dataset.col, r2: lastR, c2: +th.dataset.col }; }
+      paintRange();
+    }
+  };
+  c.appendChild(tbl);
+  if (nRows > MAX) { const n = document.createElement('div'); n.className = 'note'; n.textContent = `Показаны первые ${MAX} строк.`; c.appendChild(n); }
+  select(sel.r, sel.c, true, true);
+  paintRange();
+  applyZoom();
+}
+function paintRange() {
+  document.querySelectorAll('.grid td.insel').forEach((x) => x.classList.remove('insel'));
+  if (!range) return;
+  for (const td of document.querySelectorAll('.grid td')) { const r = +td.dataset.r, c = +td.dataset.c; if (r >= range.r1 && r <= range.r2 && c >= range.c1 && c <= range.c2) td.classList.add('insel'); }
+  $('celladdr').textContent = addr(range.r1, range.c1) + ':' + addr(range.r2, range.c2);
+}
+function cellEl(r, c) { return document.querySelector(`.grid td[data-r="${r}"][data-c="${c}"]`); }
+function select(r, c, noScroll, keepRange) {
+  document.querySelectorAll('.grid .sel, .grid th.hl').forEach((x) => x.classList.remove('sel', 'hl'));
+  if (!keepRange) { range = null; paintRange(); }
+  sel = { r: Math.max(0, r), c: Math.max(0, c) };
+  const td = cellEl(sel.r, sel.c);
+  if (!td) { renderGrid(); return; }
+  td.classList.add('sel');
+  document.querySelector(`.grid th[data-col="${sel.c}"]`)?.classList.add('hl');
+  document.querySelector(`.grid th[data-row="${sel.r}"]`)?.classList.add('hl');
+  $('celladdr').textContent = addr(sel.r, sel.c);
+  $('fx').value = rawAt(sel.r, sel.c);
+  if (!noScroll) td.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+// оформление выделенных ячеек
+const selRect = () => range || { r1: sel.r, c1: sel.c, r2: sel.r, c2: sel.c };
+function styleSel(fn) {
+  snapshot();
+  const S = curSheet(), R = selRect();
+  for (let r = R.r1; r <= R.r2; r++) {
+    S.st[r] ||= [];
+    for (let c = R.c1; c <= R.c2; c++) { const cur = { ...(S.st[r][c] || {}) }; fn(cur, r, c, R); for (const k of Object.keys(cur)) if (cur[k] === undefined || cur[k] === false) delete cur[k]; S.st[r][c] = Object.keys(cur).length ? cur : undefined; }
+  }
+  dirty = true;
+  const keep = { sel: { ...sel }, range: range && { ...range } };
+  renderGrid(); sel = keep.sel; range = keep.range; select(sel.r, sel.c, true, true); paintRange();
+}
+const firstStyle = () => { const R = selRect(); return curSheet().st?.[R.r1]?.[R.c1] || {}; };
+function commitFx(move) {
+  const v = $('fx').value;
+  if (v !== rawAt(sel.r, sel.c)) { snapshot(); setRaw(sel.r, sel.c, v); }
+  const keep = { ...sel };
+  renderGrid();
+  if (move === 'down') select(keep.r + 1, keep.c); else if (move === 'right') select(keep.r, keep.c + 1); else select(keep.r, keep.c);
+}
+$('fx').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); commitFx('down'); }
+  else if (e.key === 'Tab') { e.preventDefault(); commitFx('right'); }
+  else if (e.key === 'Escape') { $('fx').value = rawAt(sel.r, sel.c); $('fx').blur(); }
+});
+$('fxOk').onclick = () => commitFx('down');
+
+// сдвиг ссылок в формулах при вставке/удалении строк и столбцов
+function shiftRefs(f, axis, at, delta) {
+  return f.replace(/("(?:[^"]|"")*")|(\$?)([A-Z]{1,3})(\$?)(\d+)(?![\w(])/g, (m, str, d1, col, d2, row) => {
+    if (str) return str;
+    let r = +row - 1, c = colToNum(col);
+    if (axis === 'row' && r >= at) { r += delta; if (r < at && delta < 0) return '#REF!'; }
+    if (axis === 'col' && c >= at) { c += delta; if (c < at && delta < 0) return '#REF!'; }
+    return `${d1}${numToCol(c)}${d2}${r + 1}`;
+  });
+}
+function forEachFormula(fn) { doc.sheets.forEach((s) => s.rows.forEach((row) => row.forEach((v, j) => { if (typeof v === 'string' && v.startsWith('=')) row[j] = fn(v); }))); }
+const XL = {
+  undo, redo,
+  insRow() { snapshot(); forEachFormula((f) => shiftRefs(f, 'row', sel.r, 1)); insertRow(curSheet(), sel.r); dirty = true; renderGrid(); },
+  delRow() { snapshot(); deleteRow(curSheet(), sel.r); forEachFormula((f) => shiftRefs(f, 'row', sel.r + 1, -1)); dirty = true; renderGrid(); },
+  insCol() { snapshot(); forEachFormula((f) => shiftRefs(f, 'col', sel.c, 1)); insertCol(curSheet(), sel.c); dirty = true; renderGrid(); },
+  delCol() { snapshot(); deleteCol(curSheet(), sel.c); forEachFormula((f) => shiftRefs(f, 'col', sel.c + 1, -1)); dirty = true; renderGrid(); },
+  clear() { snapshot(); const R = selRect(); for (let r = R.r1; r <= R.r2; r++) for (let c = R.c1; c <= R.c2; c++) if (rawAt(r, c) !== '') setRaw(r, c, ''); renderGrid(); },
+  bold() { const on = !firstStyle().b; styleSel((s) => { s.b = on || undefined; }); },
+  italic() { const on = !firstStyle().i; styleSel((s) => { s.i = on || undefined; }); },
+  align(a) { const h = ['left', 'center', 'right'][a]; styleSel((s) => { s.h = s.h === h ? undefined : h; }); },
+  wrap() { const on = !firstStyle().wrap; styleSel((s) => { s.wrap = on || undefined; }); },
+  borders() { const on = !firstStyle().bd; styleSel((s) => { s.bd = on ? { t: 1, b: 1, l: 1, r: 1 } : undefined; }); },
+  unformat() { styleSel((s) => { for (const k of Object.keys(s)) delete s[k]; }); },
+  extend() { extendMode = !extendMode; $('xlExtend').classList.toggle('on', extendMode); toast(extendMode ? 'Нажмите на последнюю ячейку диапазона' : 'Выделение диапазона выключено'); },
+  widthPlus() { snapshot(); const S = curSheet(), R = selRect(); for (let c = R.c1; c <= R.c2; c++) S.colW[c] = Math.min(600, (S.colW[c] || 63) * 1.25); dirty = true; renderGrid(); },
+  widthMinus() { snapshot(); const S = curSheet(), R = selRect(); for (let c = R.c1; c <= R.c2; c++) S.colW[c] = Math.max(15, (S.colW[c] || 63) / 1.25); dirty = true; renderGrid(); },
+  autosum() {
+    let r = sel.r - 1; while (r >= 0 && typeof evaluator.get(activeSheet, r, sel.c) === 'number') r--;
+    let f;
+    if (r < sel.r - 1) f = `=SUM(${addr(r + 1, sel.c)}:${addr(sel.r - 1, sel.c)})`;
+    else { let c = sel.c - 1; while (c >= 0 && typeof evaluator.get(activeSheet, sel.r, c) === 'number') c--; f = c < sel.c - 1 ? `=SUM(${addr(sel.r, c + 1)}:${addr(sel.r, sel.c - 1)})` : '=SUM()'; }
+    $('fx').value = f; commitFx();
+  },
+  sort(dir) {
+    snapshot();
+    const S = curSheet(); const pairs = S.rows.map((r, i) => ({ r: r || [], st: S.st?.[i], h: S.rowH?.[i] }));
+    const head = pairs.slice(0, 1); const body = pairs.slice(1).filter((p) => p.r.some((v) => v !== '' && v != null));
+    const key = (p) => { const v = p.r[sel.c] ?? ''; const n = Number(String(v).replace(',', '.')); return v !== '' && !isNaN(n) ? n : String(v).toLowerCase(); };
+    body.sort((a, b) => { const x = key(a), y = key(b); if (typeof x !== typeof y) return typeof x === 'number' ? -1 : 1; return (x < y ? -1 : x > y ? 1 : 0) * dir; });
+    const all = [...head, ...body]; S.rows = all.map((p) => p.r); S.st = all.map((p) => p.st); S.rowH = all.map((p) => p.h); dirty = true; renderGrid();
+    toast('Отсортировано по столбцу ' + numToCol(sel.c) + ' (первая строка — заголовок)');
+  },
+  fx() {
+    const L = [['SUM', 'СУММ', 'Сумма'], ['AVERAGE', 'СРЗНАЧ', 'Среднее'], ['MIN', 'МИН', 'Минимум'], ['MAX', 'МАКС', 'Максимум'], ['COUNT', 'СЧЁТ', 'Количество чисел'], ['IF', 'ЕСЛИ', 'Условие: =IF(A1>10;"да";"нет")'], ['ROUND', 'ОКРУГЛ', 'Округление: =ROUND(A1;2)'], ['SUMIF', 'СУММЕСЛИ', 'Сумма по условию'], ['COUNTIF', 'СЧЁТЕСЛИ', 'Количество по условию'], ['CONCATENATE', 'СЦЕПИТЬ', 'Склеить текст'], ['TODAY', 'СЕГОДНЯ', 'Сегодняшняя дата']];
+    sheetMenu('Вставить функцию', L.map(([en, ru, hint]) => ({ icon: 'ƒ', label: `${ru} (${en})`, hint, fn: () => { $('fx').value = `=${en}(`; $('fx').focus(); } })));
+  },
+};
+$('xlColor').addEventListener('input', (e) => styleSel((s) => { s.color = e.target.value.slice(1).toUpperCase(); }));
+$('xlFill').addEventListener('input', (e) => styleSel((s) => { s.bg = e.target.value.slice(1).toUpperCase(); }));
+document.querySelectorAll('#xlbar [data-xl]').forEach((b) => b.addEventListener('click', () => { const [a, arg] = b.dataset.xl.split(':'); XL[a](arg !== undefined ? +arg : undefined); }));
+
+function rowsForExport(si) {
+  const ev = createEvaluator(doc.sheets);
+  const rows = doc.sheets[si].rows;
+  return rows.map((r, i) => r.map((v, j) => (typeof v === 'string' && v.startsWith('=') ? ev.get(si, i, j) : v)));
+}
+function sheetToWs(si, sheets = doc.sheets) {
+  const ev = createEvaluator(sheets);
+  return sheetToWsStyled(sheets[si], (r, c) => ev.get(si, r, c));
+}
+
+// ---------- Word: панель форматирования ----------
+document.querySelectorAll('#fmtbar [data-cmd]').forEach((b) => {
+  b.addEventListener('pointerdown', (e) => e.preventDefault());
+  b.addEventListener('click', () => {
+    const [cmd, arg] = b.dataset.cmd.split(':');
+    document.execCommand('styleWithCSS', false, true);
+    if (cmd === 'formatBlock') document.execCommand('formatBlock', false, arg);
+    else if (cmd === 'size') {
+      const cur = parseInt(document.queryCommandValue('fontSize')) || 3;
+      document.execCommand('fontSize', false, Math.min(7, Math.max(1, cur + (+arg))));
+    } else if (cmd === 'table') {
+      const r = +prompt('Сколько строк?', '3') || 0, c = +prompt('Сколько столбцов?', '3') || 0;
+      if (r > 0 && c > 0) document.execCommand('insertHTML', false, '<table>' + Array.from({ length: r }, () => '<tr>' + '<td>&nbsp;</td>'.repeat(c) + '</tr>').join('') + '</table><p><br></p>');
+    } else document.execCommand(cmd, false, arg || null);
+    const d = document.querySelector('.docx'); if (d) { doc.html = d.innerHTML; dirty = true; }
+  });
+});
+for (const [id, cmd] of [['fgColor', 'foreColor'], ['bgColor', 'hiliteColor']]) {
+  $(id).addEventListener('input', (e) => {
+    document.execCommand('styleWithCSS', false, true);
+    document.execCommand(cmd, false, e.target.value);
+    const d = document.querySelector('.docx'); if (d) { doc.html = d.innerHTML; dirty = true; }
+  });
+}
+// сохраняем выделение при открытии палитры цвета
+let savedRange = null;
+document.addEventListener('selectionchange', () => { const s = getSelection(); if (s.rangeCount && document.querySelector('.docx')?.contains(s.anchorNode)) savedRange = s.getRangeAt(0).cloneRange(); });
+const restoreSel = () => { if (savedRange) { const s = getSelection(); s.removeAllRanges(); s.addRange(savedRange); } };
+for (const id of ['fgColor', 'bgColor']) $(id).addEventListener('input', restoreSel, { capture: true });
+
+// ---------- содержимое ----------
+function cleanRows(rows) {
+  const out = rows.map((r) => { const a = (r || []).map((v) => (v == null ? '' : fmtVal(v))); while (a.length && a[a.length - 1] === '') a.pop(); return a; });
+  while (out.length && out[out.length - 1].length === 0) out.pop();
+  return out;
+}
+function rowsToHtmlTable(rows) {
+  rows = cleanRows(rows);
+  const n = Math.max(0, ...rows.map((r) => r.length));
+  return '<table>' + rows.map((r) => '<tr>' + Array.from({ length: n }, (_, j) => `<td>${esc(r[j] ?? '')}</td>`).join('') + '</tr>').join('') + '</table>';
+}
+const textToHtml = (t) => String(t).split(/\n\s*\n/).map((p) => p.trim() ? `<p>${esc(p.trim()).replace(/\n/g, '<br>')}</p>` : '').join('');
+async function pdfToText() {
+  const parts = [];
+  for (let i = 1; i <= doc.pdf.numPages; i++) {
+    const tc = await (await doc.pdf.getPage(i)).getTextContent();
+    let s = ''; for (const it of tc.items) { s += it.str; if (it.hasEOL) s += '\n'; }
+    parts.push(s.trim());
+  }
+  return parts.join('\n\n');
+}
+async function ocrImage(src) {
+  const { createWorker } = await import('tesseract.js');
+  const worker = await createWorker(['rus', 'eng'], 1, { logger: (m) => { if (m.status === 'recognizing text') busy(true, `Распознаю текст… ${Math.round(m.progress * 100)}%`); } });
+  try { return (await worker.recognize(src)).data.text; } finally { await worker.terminate(); }
+}
+function htmlToText(html) {
+  const d = document.createElement('div');
+  d.innerHTML = html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|h\d|li|tr|div|blockquote)>/gi, '</$1>\n').replace(/<\/t[dh]>/gi, '\t</td>');
+  return d.textContent.replace(/\t\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+async function getText() {
+  switch (doc.type) {
+    case 'txt': return doc.text;
+    case 'rich': return htmlToText(doc.html);
+    case 'xlsx': return doc.sheets.map((s, i) => (doc.sheets.length > 1 ? `== ${s.name} ==\n` : '') + cleanRows(rowsForExport(i)).map((r) => r.join('\t')).join('\n')).join('\n\n');
+    case 'pdf': return pdfToText();
+    case 'image': busy(true, 'Загружаю распознавание (нужен интернет)…'); return ocrImage(doc.url);
+  }
+}
+async function getHtml(forBook) {
+  switch (doc.type) {
+    case 'txt': return forBook ? textToHtml(doc.text) : `<pre>${esc(doc.text)}</pre>`;
+    case 'rich': return doc.html;
+    case 'xlsx': return doc.sheets.map((s, i) => (doc.sheets.length > 1 ? `<h3>${esc(s.name)}</h3>` : '') + sheetHtml(s, rowsForExport(i))).join('<br>');
+    case 'image': return forBook ? textToHtml(await getText()) : `<img src="${doc.url}">`;
+    case 'pdf': return textToHtml(await pdfToText());
+  }
+}
+
+// ---------- рендеринг в картинку / PDF ----------
+async function htmlToCanvas(html) {
+  const html2canvas = (await import('html2canvas')).default;
+  const box = document.createElement('div'); box.id = 'render-box'; box.innerHTML = html;
+  document.body.appendChild(box);
+  await Promise.all([...box.querySelectorAll('img')].map((im) => (im.complete ? 0 : new Promise((r) => { im.onload = im.onerror = r; }))));
+  const w = Math.max(794, box.scrollWidth);
+  box.style.width = w + 'px';
+  try { return await html2canvas(box, { scale: 2, backgroundColor: '#ffffff', width: w, windowWidth: w }); } finally { box.remove(); }
+}
+function isBlankRow(ctx, y, w) {
+  const d = ctx.getImageData(0, y, w, 1).data;
+  for (let i = 0; i < d.length; i += 16) if (d[i] < 245 || d[i + 1] < 245 || d[i + 2] < 245) return false;
+  return true;
+}
+async function canvasToPdf(canvas) {
+  const { jsPDF } = await import('jspdf');
+  const land = canvas.width > 794 * 2 * 1.3; // широкое содержимое (таблицы) — альбомная страница
+  const [PW, PH] = land ? [297, 210] : [210, 297];
+  const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: land ? 'landscape' : 'portrait' });
+  const pageH = Math.floor(canvas.width * PH / PW);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let y = 0, first = true;
+  while (y < canvas.height - 2) {
+    let end = Math.min(y + pageH, canvas.height);
+    if (end < canvas.height) for (let k = 0; k < pageH * 0.2; k++) if (isBlankRow(ctx, end - k, canvas.width)) { end -= k; break; }
+    const part = document.createElement('canvas'); part.width = canvas.width; part.height = pageH;
+    const pc = part.getContext('2d'); pc.fillStyle = '#fff'; pc.fillRect(0, 0, part.width, part.height);
+    pc.drawImage(canvas, 0, y, canvas.width, end - y, 0, 0, canvas.width, end - y);
+    if (!first) pdf.addPage();
+    pdf.addImage(part.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, PW, PH);
+    first = false; y = end;
+  }
+  return pdf.output('blob');
+}
+async function imageToPdf(url) {
+  const { jsPDF } = await import('jspdf');
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+  const land = img.width > img.height;
+  const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: land ? 'landscape' : 'portrait' });
+  const pw = land ? 297 : 210, ph = land ? 210 : 297, m = 8;
+  const k = Math.min((pw - 2 * m) / img.width, (ph - 2 * m) / img.height);
+  const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height;
+  const c = cv.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height); c.drawImage(img, 0, 0);
+  pdf.addImage(cv.toDataURL('image/jpeg', 0.92), 'JPEG', (pw - img.width * k) / 2, (ph - img.height * k) / 2, img.width * k, img.height * k);
+  return pdf.output('blob');
+}
+const canvasToBlob = (cv) => new Promise((r) => cv.toBlob(r, 'image/png'));
+const bookMeta = () => ({ title: doc.meta?.title || doc.base, author: doc.meta?.author || '' });
+
+// ---------- действия ----------
+const act = {
+  async toPdf() {
+    busy(true, 'Создаю PDF…');
+    const blob = doc.type === 'image' ? await imageToPdf(doc.url) : await canvasToPdf(await htmlToCanvas(await getHtml()));
+    busy(false); await saveBlob(blob, doc.base + '.pdf');
+  },
+  async toTxt() { busy(true, 'Извлекаю текст…'); const t = await getText(); busy(false); await saveBlob(textBlob(t), doc.base + '.txt'); },
+  async toDocx() {
+    busy(true, 'Создаю Word…');
+    const blob = doc.type === 'rich' || doc.type === 'xlsx' ? await buildDocx({ html: await getHtml() }) : doc.type === 'txt' ? await buildDocx({ text: doc.text }) : await buildDocx({ html: await getHtml(true) });
+    busy(false); await saveBlob(blob, doc.base + '.docx');
+  },
+  async toXlsx() {
+    busy(true, 'Создаю Excel…');
+    const wb = XLSX.utils.book_new();
+    let sheets;
+    if (doc.type === 'xlsx') sheets = doc.sheets;
+    else if (doc.type === 'pdf') { // таблицы из PDF с оформлением
+      const sh = await pdfToSheet(doc.pdf, pdfjsLib, (p, n) => busy(true, `Распознаю таблицы: страница ${p} из ${n}…`));
+      sheets = [{ name: 'Лист1', ...sh }];
+    } else if (doc.type === 'rich' && /<table/i.test(doc.html)) {
+      const d = document.createElement('div'); d.innerHTML = doc.html;
+      sheets = [...d.querySelectorAll('table')].map((t, i) => ({ name: 'Таблица ' + (i + 1), ...domTableToSheet(t) }));
+    } else {
+      const t = await getText();
+      sheets = [{ name: 'Лист1', rows: t.split('\n').map((l) => l.split('\t')), st: [], colW: [], rowH: [], merges: [] }];
+    }
+    sheets.forEach((s, i) => XLSX.utils.book_append_sheet(wb, sheetToWs(i, sheets), s.name.slice(0, 31)));
+    const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array', cellStyles: true });
+    busy(false); await saveBlob(new Blob([out], { type: MIME.xlsx }), doc.base + '.xlsx');
+  },
+  async toCsv() {
+    const csv = cleanRows(rowsForExport(activeSheet)).map((r) => r.map((v) => (/[",;\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v)).join(',')).join('\r\n');
+    await saveBlob(textBlob(csv, 'csv'), doc.base + (doc.sheets.length > 1 ? ' - ' + doc.sheets[activeSheet].name : '') + '.csv');
+  },
+  async toEpub() { busy(true, 'Создаю электронную книгу EPUB…'); const html = await getHtml(true); const out = writeEpub({ ...bookMeta(), html }); busy(false); await saveBlob(new Blob([out], { type: MIME.epub }), doc.base + '.epub'); },
+  async toFb2() { busy(true, 'Создаю электронную книгу FB2…'); const html = await getHtml(true); const out = writeFb2({ ...bookMeta(), html }); busy(false); await saveBlob(new Blob([out], { type: MIME.fb2 }), doc.base + '.fb2'); },
+  async toZip() {
+    busy(true, 'Упаковываю в ZIP…');
+    const data = doc.buffer ? new Uint8Array(doc.buffer) : new TextEncoder().encode(doc.text ?? '');
+    const out = makeZip([{ name: doc.name, data }]); busy(false);
+    await saveBlob(new Blob([out], { type: MIME.zip }), doc.base + '.zip');
+  },
+  async toPng() {
+    if (doc.type === 'pdf') {
+      const pages = [];
+      for (let i = 1; i <= doc.pdf.numPages; i++) {
+        busy(true, `Готовлю страницу ${i} из ${doc.pdf.numPages}…`);
+        const page = await doc.pdf.getPage(i); const vp = page.getViewport({ scale: 2 });
+        const cv = document.createElement('canvas'); cv.width = vp.width; cv.height = vp.height;
+        const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        pages.push({ blob: await canvasToBlob(cv), name: `${doc.base} - стр ${i}.png` });
+      }
+      busy(false); await deliver(pages);
+    } else { busy(true, 'Создаю картинку…'); const cv = await htmlToCanvas(await getHtml()); busy(false); await saveBlob(await canvasToBlob(cv), doc.base + '.png'); }
+  },
+  async editAsText() {
+    busy(true, doc.type === 'image' ? 'Распознаю текст…' : 'Извлекаю текст…');
+    const t = await getText(); busy(false);
+    doc = { name: doc.base + '.txt', base: doc.base, kind: 'txt', type: 'txt', text: t };
+    showViewer(); setEditing(true); dirty = true;
+    toast('Текст открыт для редактирования. Не забудьте сохранить.');
+  },
+  async viewAsImage() {
+    busy(true, 'Создаю картинку…');
+    const blob = await canvasToBlob(await htmlToCanvas(await getHtml())); busy(false);
+    doc = { name: doc.base + '.png', base: doc.base, kind: 'image', type: 'image', url: URL.createObjectURL(blob), buffer: await blob.arrayBuffer() };
+    showViewer();
+  },
+  async toHtml() {
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(doc.base)}</title></head><body>${await getHtml()}</body></html>`;
+    await saveBlob(new Blob([html], { type: MIME.html }), doc.base + '.html');
+  },
+  // архивы
+  async extractAll() {
+    await deliver(doc.entries.map((e) => ({ blob: new Blob([e.data]), name: e.name.split('/').pop() })));
+  },
+  async repackZip() { busy(true, 'Создаю ZIP…'); const out = makeZip(doc.entries); busy(false); await saveBlob(new Blob([out], { type: MIME.zip }), doc.base + '.zip'); },
+  addToZip() { $('addZipInput').click(); },
+};
+$('addZipInput').addEventListener('change', async (e) => {
+  const files = [...e.target.files]; e.target.value = ''; if (!files.length) return;
+  try {
+    busy(true, 'Добавляю в архив…');
+    for (const f of files) doc.entries.push({ name: f.name, size: f.size, data: new Uint8Array(await f.arrayBuffer()) });
+    const out = makeZip(doc.entries); busy(false);
+    await saveBlob(new Blob([out], { type: MIME.zip }), doc.base + '.zip');
+    render();
+  } catch (err) { fail(err); }
+});
+function autoNum(v) { return v !== '' && /^-?\d+([.,]\d+)?$/.test(v) ? Number(v.replace(',', '.')) : v; }
+
+$('convertBtn').onclick = () => {
+  const T = doc.type, K = doc.kind, I = [];
+  const add = (icon, label, fn, hint) => I.push({ icon, label, fn, hint });
+  if (T === 'archive') {
+    add('📤', 'Извлечь все файлы', act.extractAll);
+    if (K === 'zip') add('➕', 'Добавить файлы в архив', act.addToZip, 'сохранится новый ZIP');
+    if (K === 'rar') add('🗜️', 'Перепаковать в ZIP', act.repackZip);
+    return sheetMenu('Архив «' + doc.name + '»', I);
+  }
+  const ocr = T === 'image' ? 'распознавание текста, нужен интернет' : '';
+  if (T !== 'pdf') add('📕', 'В PDF', act.toPdf);
+  if (K !== 'docx') add('📘', 'В Word (.docx)', act.toDocx, ocr || (T === 'pdf' ? 'текст из PDF' : ''));
+  if (T !== 'txt') add('📄', 'В текст (.txt)', act.toTxt, ocr);
+  if (T !== 'xlsx' && T !== 'image') add('📗', 'В Excel (.xlsx)', act.toXlsx, T === 'rich' && /<table/i.test(doc.html) ? 'таблицы из документа' : 'строки текста');
+  if (T === 'xlsx') { if (K !== 'xlsx') add('📗', 'В Excel (.xlsx)', act.toXlsx); add('🧾', 'В CSV', act.toCsv, 'текущий лист'); }
+  if (K !== 'epub') add('📚', 'В электронную книгу EPUB', act.toEpub, ocr);
+  if (K !== 'fb2') add('📙', 'В электронную книгу FB2', act.toFb2, ocr);
+  add('🖼️', 'В картинку (PNG)', act.toPng, T === 'pdf' ? 'каждая страница отдельно' : '');
+  if (T === 'rich' || T === 'xlsx') add('🌐', 'В веб-страницу (.html)', act.toHtml);
+  if (doc.buffer || T === 'txt') add('🗜️', 'Упаковать в ZIP', act.toZip);
+  if (T !== 'txt') add('✏️', 'Редактировать как текст', act.editAsText, 'открыть содержимое в редакторе');
+  if (T === 'txt' || T === 'rich' || T === 'xlsx') add('👁️', 'Показать как картинку', act.viewAsImage);
+  sheetMenu('Конвертировать «' + doc.name + '» в…', I);
+};
+
+$('saveBtn').onclick = async () => {
+  try {
+    if ($('fx') === document.activeElement) commitFx();
+    if (doc.type === 'txt') await saveBlob(textBlob(doc.text), doc.base + '.' + (EXT[doc.name.split('.').pop().toLowerCase()]?.[0] === 'txt' ? doc.name.split('.').pop() : 'txt'));
+    else if (doc.type === 'rich') {
+      if (doc.kind === 'epub') return act.toEpub().then(() => { dirty = false; });
+      if (doc.kind === 'fb2') return act.toFb2().then(() => { dirty = false; });
+      busy(true, 'Сохраняю…'); const b = await buildDocx({ html: doc.html }); busy(false); await saveBlob(b, doc.base + '.docx');
+    } else if (doc.type === 'xlsx') { if (doc.kind === 'csv') await act.toCsv(); else await act.toXlsx(); }
+    else if (doc.type === 'pdf') await saveBlob(new Blob([doc.buffer], { type: MIME.pdf }), doc.name);
+    else if (doc.type === 'image') await saveBlob(new Blob([doc.buffer]), doc.name);
+    dirty = false;
+  } catch (e) { fail(e); }
+};
+
+$('sheetCancel').onclick = closeSheet;
+document.querySelector('.sheet-backdrop').onclick = closeSheet;
+
+// Файлы из других приложений («Открыть с помощью», «Поделиться»)
+if (isNative) {
+  const IncomingFile = registerPlugin('IncomingFile');
+  const openIncoming = async (f) => {
+    if (!f) return;
+    if (f.error) return toast('Не удалось открыть файл: ' + f.error);
+    if (!f.path) return;
+    try {
+      if (dirty && doc && !confirm('Есть несохранённые изменения. Открыть новый файл без сохранения?')) return;
+      busy(true, 'Открываю файл…');
+      const blob = await (await fetch(Capacitor.convertFileSrc(f.path))).blob();
+      stack.length = 0;
+      await openFile(new File([blob], f.name || 'Документ'));
+    } catch (e) { fail(e); }
+  };
+  (async () => {
+    try {
+      await IncomingFile.addListener('fileOpened', openIncoming);
+      await openIncoming(await IncomingFile.takePending());
+    } catch (e) { console.error(e); }
+  })();
+}
+
+// Кнопка «Назад» на Android
+if (isNative) {
+  import('@capacitor/app').then(({ App }) => App.addListener('backButton', () => {
+    if (!$('sheet').classList.contains('hidden')) closeSheet();
+    else if (doc || !$('about').classList.contains('hidden') || !$('merge').classList.contains('hidden')) $('backBtn').click();
+    else App.exitApp();
+  })).catch(() => {});
+}

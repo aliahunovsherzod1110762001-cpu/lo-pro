@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Lo Pro Документ</string>
+    <string name="title_activity_main">Lo Pro Документ</string>
+    <string name="package_name">uz.docmaster.app</string>
+    <string name="custom_url_scheme">uz.docmaster.app</string>
+</resources>

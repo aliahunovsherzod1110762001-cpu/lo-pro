@@ -1,0 +1,9 @@
+{
+  "appId": "uz.docmaster.app",
+  "appName": "Lo Pro Документ",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false,
+    "adjustMarginsForEdgeToEdge": "force"
+  }
+}

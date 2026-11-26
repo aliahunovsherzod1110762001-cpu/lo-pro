@@ -1,0 +1,10 @@
+Lo Pro Документ — приложение для Android
+
+Как собрать APK:
+1. В Android Studio: File → Open → выберите эту папку (DocMaster).
+2. Дождитесь окончания Gradle Sync (внизу справа).
+3. Build → Build App Bundle(s) / APK(s) → Build APK(s).
+4. Готовый файл: app\build\outputs\apk\debug\Lo Pro Документ.apk
+
+Папка _source — исходный код интерфейса (для будущих доработок).
+Папка app\src\main\assets\public — собранное приложение, которое работает внутри APK.

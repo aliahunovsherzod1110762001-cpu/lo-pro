@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f4fd1">
+<title>Lo Pro Документ</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topbar">
+  <button id="backBtn" class="icon-btn hidden" aria-label="Назад">&#8592;</button>
+  <div id="title">Lo Pro Документ</div>
+  <button id="aboutBtn" class="icon-btn" aria-label="О программе">ⓘ</button>
+</header>
+
+<main id="home">
+  <div class="hero">
+    <div class="logo">📄</div>
+    <h1>Все документы в одном месте</h1>
+    <p>Открывайте, редактируйте и конвертируйте PDF, Word, Excel, электронные книги, архивы, текст и картинки.</p>
+  </div>
+  <label class="big-btn">
+    <input id="fileInput" type="file" hidden>
+    📂 Открыть файл
+  </label>
+  <div class="grid2">
+    <button id="newDocBtn" class="tile"><span>📘</span>Новый документ</button>
+    <button id="newSheetBtn" class="tile"><span>📗</span>Новая таблица</button>
+    <button id="newTextBtn" class="tile"><span>📄</span>Новый текст</button>
+    <label class="tile"><input id="zipInput" type="file" multiple hidden><span>🗜️</span>Создать ZIP</label>
+    <label class="tile wide"><input id="mergeInput" type="file" multiple hidden><span>📑</span>Несколько файлов → PDF<small>объединить в один PDF или каждый отдельно</small></label>
+  </div>
+  <div class="formats">
+    <span class="chip pdf">PDF</span><span class="chip doc">Word .docx .doc</span><span class="chip xls">Excel .xlsx .xls .csv</span><span class="chip book">EPUB · FB2</span><span class="chip arc">ZIP · RAR</span><span class="chip txt">Текст</span><span class="chip img">Картинки</span>
+  </div>
+</main>
+
+<main id="about" class="hidden">
+  <div class="about-head">
+    <div class="logo">📄</div>
+    <h1>Lo Pro Документ</h1>
+    <div class="ver" id="aboutVer">Версия 1.4</div>
+  </div>
+  <div class="about-card">
+    <div class="row"><span>Разработчик</span><b>Lo Pro</b></div>
+    <div class="row"><span>Версия</span><b id="aboutVer2">1.4</b></div>
+    <div class="row"><span>Платформа</span><b>Android</b></div>
+  </div>
+  <div class="about-card text">
+    <p>Lo Pro Документ — программа для просмотра, редактирования и конвертации документов: PDF, Word (.docx, .doc), Excel (.xlsx, .xls, .csv), электронных книг (EPUB, FB2), архивов (ZIP, RAR), текстов и картинок.</p>
+    <p><b>Конфиденциальность.</b> Все файлы обрабатываются только на вашем телефоне и никуда не отправляются. Приложение не собирает личные данные и не показывает рекламу. Интернет нужен только для распознавания текста на картинках: при первом использовании скачиваются языковые данные.</p>
+    <p class="muted">© 2026 Lo Pro. Все права защищены.</p>
+  </div>
+  <h2 class="about-h">Программы с открытым исходным кодом</h2>
+  <p class="about-sub">Lo Pro Документ использует следующие компоненты. Нажмите на название, чтобы прочитать лицензию.</p>
+  <div id="licList" class="about-card list"><div class="muted" style="padding:12px">Загрузка…</div></div>
+  <p class="about-sub">Распаковка RAR основана на исходном коде UnRAR © Alexander L. Roshal. Код UnRAR не может использоваться для создания архиватора, совместимого с RAR (WinRAR), и для воссоздания алгоритма сжатия RAR. Приложение только распаковывает RAR-архивы.</p>
+</main>
+
+<main id="merge" class="hidden">
+  <p class="about-sub">Файлы попадут в PDF в этом порядке. Порядок можно поменять стрелками. Подходят PDF, картинки, Word, Excel, текст и электронные книги.</p>
+  <div id="mergeList" class="about-card list"></div>
+  <label class="big-btn secondary"><input id="mergeAdd" type="file" multiple hidden>➕ Добавить файлы</label>
+  <button id="mergeOne" class="big-btn">📕 Объединить в один PDF</button>
+  <button id="mergeEach" class="big-btn secondary">📄 Каждый файл — в отдельный PDF</button>
+</main>
+
+<main id="viewer" class="hidden">
+  <div id="toolbar">
+    <button id="editBtn" class="tb-btn">✏️ Изменить</button>
+    <button id="saveBtn" class="tb-btn">💾 Сохранить</button>
+    <button id="convertBtn" class="tb-btn primary">🔄 Конвертировать</button>
+  </div>
+
+  <div id="fmtbar" class="hidden">
+    <button data-cmd="undo" title="Отменить">↶</button>
+    <button data-cmd="redo" title="Повторить">↷</button>
+    <i></i>
+    <button data-cmd="bold" title="Жирный"><b>Ж</b></button>
+    <button data-cmd="italic" title="Курсив"><i>К</i></button>
+    <button data-cmd="underline" title="Подчёркнутый"><u>Ч</u></button>
+    <button data-cmd="strikeThrough" title="Зачёркнутый"><s>З</s></button>
+    <i></i>
+    <button data-cmd="formatBlock:H1" title="Заголовок 1">H1</button>
+    <button data-cmd="formatBlock:H2" title="Заголовок 2">H2</button>
+    <button data-cmd="formatBlock:P" title="Обычный текст">¶</button>
+    <button data-cmd="size:1" title="Крупнее">A+</button>
+    <button data-cmd="size:-1" title="Мельче">A−</button>
+    <label class="color" title="Цвет текста">A<input id="fgColor" type="color" value="#d93025"></label>
+    <label class="color hl" title="Выделение цветом">▮<input id="bgColor" type="color" value="#ffeb3b"></label>
+    <i></i>
+    <button data-cmd="insertUnorderedList" title="Маркированный список">•≡</button>
+    <button data-cmd="insertOrderedList" title="Нумерованный список">1≡</button>
+    <button data-cmd="justifyLeft" title="По левому краю">⫷</button>
+    <button data-cmd="justifyCenter" title="По центру">≡</button>
+    <button data-cmd="justifyRight" title="По правому краю">⫸</button>
+    <button data-cmd="table" title="Вставить таблицу">▦</button>
+    <button data-cmd="removeFormat" title="Очистить форматирование">⌫</button>
+  </div>
+
+  <div id="xlbar" class="hidden">
+    <div class="fxrow">
+      <span id="celladdr">A1</span>
+      <button class="fxbtn" data-xl="fx" title="Вставить функцию">ƒx</button>
+      <input id="fx" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Значение или формула, например =СУММ(A1:A5)">
+      <button id="fxOk" class="fxbtn ok">✓</button>
+    </div>
+    <div class="xltools">
+      <button data-xl="undo">↶</button>
+      <button data-xl="redo">↷</button>
+      <button data-xl="autosum">Σ Сумма</button>
+      <button data-xl="insRow">＋ Строка</button>
+      <button data-xl="insCol">＋ Столбец</button>
+      <button data-xl="delRow">− Строка</button>
+      <button data-xl="delCol">− Столбец</button>
+      <button data-xl="sort:1">Сорт. А→Я</button>
+      <button data-xl="sort:-1">Сорт. Я→А</button>
+      <button data-xl="clear">Очистить</button>
+    </div>
+    <div class="xltools fmt">
+      <button id="xlExtend" data-xl="extend" title="Выделить диапазон">⬚ Диапазон</button>
+      <button data-xl="bold"><b>Ж</b></button>
+      <button data-xl="italic"><i>К</i></button>
+      <label class="xlc" title="Цвет текста">A<input id="xlColor" type="color" value="#d93025"></label>
+      <label class="xlc fill" title="Заливка">▮<input id="xlFill" type="color" value="#ffeb3b"></label>
+      <button data-xl="align:0" title="По левому краю">⫷</button>
+      <button data-xl="align:1" title="По центру">≡</button>
+      <button data-xl="align:2" title="По правому краю">⫸</button>
+      <button data-xl="wrap" title="Перенос текста">↵ Перенос</button>
+      <button data-xl="borders" title="Рамки">▦ Рамки</button>
+      <button data-xl="widthMinus" title="Уже">⇤⇥ −</button>
+      <button data-xl="widthPlus" title="Шире">⇤⇥ +</button>
+      <button data-xl="unformat" title="Убрать оформление">⌫ Формат</button>
+    </div>
+  </div>
+
+  <div id="content"></div>
+  <div id="zoombar">
+    <button id="zoomOut" aria-label="Отдалить">−</button>
+    <button id="zoomLabel" title="Нажмите, чтобы вернуть 100%">100%</button>
+    <button id="zoomIn" aria-label="Приблизить">+</button>
+  </div>
+  <div id="sheetTabs" class="hidden"></div>
+</main>
+
+<input id="addZipInput" type="file" multiple hidden>
+
+<div id="sheet" class="hidden">
+  <div class="sheet-backdrop"></div>
+  <div class="sheet-panel">
+    <div class="sheet-title" id="sheetTitle">Конвертировать в…</div>
+    <div id="sheetItems"></div>
+    <button class="sheet-cancel" id="sheetCancel">Отмена</button>
+  </div>
+</div>
+
+<div id="busy" class="hidden"><div class="spinner"></div><div id="busyText">Подождите…</div></div>
+<div id="toast" class="hidden"></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

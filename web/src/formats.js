@@ -1,0 +1,268 @@
+// Чтение и запись: старый Word (.doc), EPUB, FB2, ZIP, RAR
+import * as XLSX from 'xlsx-js-style';
+import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
+
+export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const u8 = (b) => (b instanceof Uint8Array ? b : new Uint8Array(b));
+
+// ---------- старый Word (.doc, Word 97–2003) ----------
+export function readDoc(buffer) {
+  const cfb = XLSX.CFB.read(u8(buffer), { type: 'array' });
+  const find = (n) => XLSX.CFB.find(cfb, n);
+  const wdE = find('WordDocument');
+  if (!wdE) throw new Error('Это не файл Word 97–2003');
+  const wd = u8(wdE.content);
+  const dv = new DataView(wd.buffer, wd.byteOffset, wd.byteLength);
+  const flags = dv.getUint16(0x0A, true);
+  if (flags & 0x0100) throw new Error('Файл .doc защищён паролем');
+  const tbl = find((flags & 0x0200) ? '1Table' : '0Table');
+  if (!tbl) throw new Error('Не удалось прочитать .doc');
+  const t = u8(tbl.content);
+  const tv = new DataView(t.buffer, t.byteOffset, t.byteLength);
+  const ccpText = dv.getInt32(0x4C, true);
+  const fcClx = dv.getUint32(0x01A2, true), lcbClx = dv.getUint32(0x01A6, true);
+  let p = fcClx; const end = fcClx + lcbClx;
+  while (p < end && t[p] === 0x01) p += 3 + tv.getUint16(p + 1, true);
+  if (t[p] !== 0x02) throw new Error('Не удалось прочитать структуру .doc');
+  const lcb = tv.getUint32(p + 1, true); p += 5;
+  const n = (lcb - 4) / 12;
+  const cps = []; for (let i = 0; i <= n; i++) cps.push(tv.getUint32(p + i * 4, true));
+  const pcd = p + (n + 1) * 4;
+  const cp1252 = new TextDecoder('windows-1252'), utf16 = new TextDecoder('utf-16le');
+  let text = '';
+  for (let i = 0; i < n && cps[i] < ccpText; i++) {
+    let fc = tv.getUint32(pcd + i * 8 + 2, true);
+    const compressed = (fc & 0x40000000) !== 0;
+    const count = Math.min(cps[i + 1], ccpText) - cps[i];
+    if (compressed) { fc = (fc & ~0x40000000) >>> 1; text += cp1252.decode(wd.subarray(fc, fc + count)); }
+    else text += utf16.decode(wd.subarray(fc, fc + count * 2));
+  }
+  // убираем коды полей: \x13 код \x14 результат \x15
+  let out = '', depth = 0, showRes = [];
+  for (const ch of text) {
+    if (ch === '\x13') { depth++; showRes.push(false); continue; }
+    if (ch === '\x14') { showRes[showRes.length - 1] = true; continue; }
+    if (ch === '\x15') { depth--; showRes.pop(); continue; }
+    if (depth && !showRes[showRes.length - 1]) continue;
+    out += ch;
+  }
+  // в HTML: абзацы и таблицы (ячейки разделены \x07)
+  const paras = out.replace(/[\x01\x08]/g, '').replace(/\x0c/g, '\r').replace(/\x0b/g, '\n').split('\r');
+  let html = '', row = [];
+  for (const para of paras) {
+    if (para.includes('\x07')) {
+      const cells = para.split('\x07');
+      for (let k = 0; k < cells.length - 1; k++) row.push(cells[k]);
+      if (cells.length === 2 && cells[0] === '' && row.length) { // конец строки таблицы
+        row.pop(); html += '<tr>' + row.map((c) => `<td>${esc(c).replace(/\n/g, '<br>')}</td>`).join('') + '</tr>'; row = [];
+      }
+      continue;
+    }
+    if (html.endsWith('</tr>')) html = html.replace(/((?:<tr>.*?<\/tr>)+)$/s, '<table>$1</table>');
+    html += para.trim() ? `<p>${esc(para).replace(/\n/g, '<br>')}</p>` : '';
+  }
+  if (html.endsWith('</tr>')) html = html.replace(/((?:<tr>.*?<\/tr>)+)$/s, '<table>$1</table>');
+  return html || '<p></p>';
+}
+
+// ---------- ZIP ----------
+export function zipList(buffer) {
+  const files = unzipSync(u8(buffer));
+  return Object.entries(files).filter(([n]) => !n.endsWith('/')).map(([name, data]) => ({ name, size: data.length, data }));
+}
+export function makeZip(entries) { // entries: [{name, data:Uint8Array}]
+  const obj = {}; const used = new Set();
+  for (const e of entries) {
+    let n = e.name, k = 1; while (used.has(n)) n = e.name.replace(/(\.[^.]+)?$/, ` (${k++})$1`);
+    used.add(n); obj[n] = [u8(e.data), { level: /\.(jpe?g|png|zip|rar|docx|xlsx|epub|mp4|mp3|gif|webp)$/i.test(n) ? 0 : 6 }];
+  }
+  return zipSync(obj);
+}
+
+// ---------- RAR (только чтение) ----------
+export async function rarList(buffer) {
+  const { createExtractorFromData } = await import('node-unrar-js/esm/index.js');
+  const wasmBinary = await (await fetch('./unrar.wasm')).arrayBuffer();
+  const ex = await createExtractorFromData({ wasmBinary, data: buffer });
+  const out = [];
+  for (const f of ex.extract().files) if (!f.fileHeader.flags.directory && f.extraction) out.push({ name: f.fileHeader.name, size: f.extraction.length, data: f.extraction });
+  return out;
+}
+
+// ---------- EPUB ----------
+const parseXml = (s) => new DOMParser().parseFromString(s, 'application/xml');
+const dirOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/') + 1) : '');
+function resolvePath(base, rel) {
+  const parts = (base + rel).split('/'); const out = [];
+  for (const x of parts) { if (x === '..') out.pop(); else if (x !== '.') out.push(x); }
+  return out.join('/');
+}
+const MIME_IMG = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', svg: 'image/svg+xml', webp: 'image/webp' };
+function toDataUrl(data, name) {
+  const ext = name.split('.').pop().toLowerCase();
+  let bin = ''; for (let i = 0; i < data.length; i += 0x8000) bin += String.fromCharCode.apply(null, data.subarray(i, i + 0x8000));
+  return `data:${MIME_IMG[ext] || 'application/octet-stream'};base64,${btoa(bin)}`;
+}
+export function readEpub(buffer) {
+  const files = unzipSync(u8(buffer));
+  const get = (p) => files[p] || files[decodeURIComponent(p)];
+  const container = parseXml(strFromU8(get('META-INF/container.xml')));
+  const opfPath = container.querySelector('rootfile').getAttribute('full-path');
+  const opf = parseXml(strFromU8(get(opfPath)));
+  const base = dirOf(opfPath);
+  const title = opf.getElementsByTagNameNS('*', 'title')[0]?.textContent || '';
+  const author = opf.getElementsByTagNameNS('*', 'creator')[0]?.textContent || '';
+  const manifest = {};
+  for (const it of opf.getElementsByTagNameNS('*', 'item')) manifest[it.getAttribute('id')] = it.getAttribute('href');
+  let html = '';
+  for (const ref of opf.getElementsByTagNameNS('*', 'itemref')) {
+    const href = manifest[ref.getAttribute('idref')]; if (!href) continue;
+    const path = resolvePath(base, href.split('#')[0]);
+    const data = get(path); if (!data) continue;
+    const d = new DOMParser().parseFromString(strFromU8(data), path.endsWith('.html') || path.endsWith('.htm') ? 'text/html' : 'application/xhtml+xml');
+    const body = d.body || d.getElementsByTagName('body')[0]; if (!body) continue;
+    body.querySelectorAll('script,style,link').forEach((n) => n.remove());
+    body.querySelectorAll('img, image').forEach((im) => {
+      const src = im.getAttribute('src') || im.getAttribute('xlink:href') || im.getAttribute('href');
+      const ip = src && resolvePath(dirOf(path), src); const idata = ip && get(ip);
+      if (idata) { const img = document.createElement('img'); img.src = toDataUrl(idata, ip); im.replaceWith(img); } else im.remove();
+    });
+    html += new XMLSerializer().serializeToString(body).replace(/^<body[^>]*>|<\/body>$/g, '').replace(/ xmlns(:\w+)?="[^"]*"/g, '');
+  }
+  return { html: html || '<p></p>', title, author };
+}
+function htmlToXhtml(html) {
+  const d = document.implementation.createHTMLDocument('');
+  d.body.innerHTML = html;
+  d.body.querySelectorAll('script,style').forEach((n) => n.remove());
+  d.body.querySelectorAll('font').forEach((f) => { const s = d.createElement('span'); if (f.color) s.style.color = f.color; s.append(...f.childNodes); f.replaceWith(s); });
+  return Array.from(d.body.childNodes).map((n) => new XMLSerializer().serializeToString(n)).join('').replace(/ xmlns="http:\/\/www\.w3\.org\/1999\/xhtml"/g, '');
+}
+export function writeEpub({ title, author = '', html }) {
+  const id = 'urn:uuid:' + (crypto.randomUUID ? crypto.randomUUID() : Date.now());
+  // делим на главы по заголовкам h1/h2
+  const d = document.createElement('div'); d.innerHTML = html;
+  const chapters = []; let cur = { title: title, nodes: [] };
+  for (const n of [...d.childNodes]) {
+    if (n.nodeType === 1 && /^H[12]$/.test(n.tagName) && cur.nodes.some((x) => x.textContent.trim())) { chapters.push(cur); cur = { title: n.textContent.trim(), nodes: [] }; }
+    else if (n.nodeType === 1 && /^H[12]$/.test(n.tagName)) cur.title = n.textContent.trim() || cur.title;
+    cur.nodes.push(n);
+  }
+  chapters.push(cur);
+  const xh = (t, body) => `<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>${esc(t)}</title><style>body{font-family:serif;line-height:1.5}img{max-width:100%}table{border-collapse:collapse}td,th{border:1px solid #999;padding:3px}</style></head><body>${body}</body></html>`;
+  const f = {
+    mimetype: [strToU8('application/epub+zip'), { level: 0 }],
+    'META-INF/container.xml': strToU8('<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'),
+  };
+  let manifest = '', spine = '', nav = '', ncx = '';
+  chapters.forEach((c, i) => {
+    const name = `ch${i + 1}.xhtml`;
+    const body = htmlToXhtml(c.nodes.map((n) => (n.nodeType === 1 ? n.outerHTML : esc(n.textContent))).join(''));
+    f['OEBPS/' + name] = strToU8(xh(c.title, body));
+    manifest += `<item id="c${i + 1}" href="${name}" media-type="application/xhtml+xml"/>`;
+    spine += `<itemref idref="c${i + 1}"/>`;
+    nav += `<li><a href="${name}">${esc(c.title || 'Глава ' + (i + 1))}</a></li>`;
+    ncx += `<navPoint id="n${i + 1}" playOrder="${i + 1}"><navLabel><text>${esc(c.title || 'Глава ' + (i + 1))}</text></navLabel><content src="${name}"/></navPoint>`;
+  });
+  f['OEBPS/nav.xhtml'] = strToU8(xh('Содержание', `<nav epub:type="toc" id="toc"><h1>Содержание</h1><ol>${nav}</ol></nav>`));
+  f['OEBPS/toc.ncx'] = strToU8(`<?xml version="1.0" encoding="utf-8"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="${id}"/></head><docTitle><text>${esc(title)}</text></docTitle><navMap>${ncx}</navMap></ncx>`);
+  f['OEBPS/content.opf'] = strToU8(`<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">${id}</dc:identifier><dc:title>${esc(title)}</dc:title><dc:creator>${esc(author)}</dc:creator><dc:language>ru</dc:language><meta property="dcterms:modified">${new Date().toISOString().slice(0, 19)}Z</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>${manifest}</manifest><spine toc="ncx">${spine}</spine></package>`);
+  return zipSync(f);
+}
+
+// ---------- FB2 ----------
+export function readFb2(buffer) {
+  const bytes = u8(buffer);
+  const head = new TextDecoder('ascii').decode(bytes.subarray(0, 200));
+  const enc = (head.match(/encoding=["']([^"']+)/i) || [])[1] || 'utf-8';
+  let xml; try { xml = new TextDecoder(enc).decode(bytes); } catch { xml = new TextDecoder('utf-8').decode(bytes); }
+  const d = parseXml(xml);
+  if (d.getElementsByTagName('parsererror').length) throw new Error('Файл FB2 повреждён');
+  const bins = {};
+  for (const b of d.getElementsByTagName('binary')) bins[b.getAttribute('id')] = `data:${b.getAttribute('content-type') || 'image/jpeg'};base64,${b.textContent.replace(/\s/g, '')}`;
+  const ti = d.getElementsByTagName('title-info')[0];
+  const title = ti?.getElementsByTagName('book-title')[0]?.textContent || '';
+  const a = ti?.getElementsByTagName('author')[0];
+  const author = a ? ['first-name', 'middle-name', 'last-name'].map((t) => a.getElementsByTagName(t)[0]?.textContent).filter(Boolean).join(' ') : '';
+  const href = (n) => (n.getAttribute('l:href') || n.getAttributeNS('http://www.w3.org/1999/xlink', 'href') || n.getAttribute('xlink:href') || '').replace(/^#/, '');
+  const inline = (n) => [...n.childNodes].map((c) => {
+    if (c.nodeType === 3) return esc(c.textContent);
+    if (c.nodeType !== 1) return '';
+    const t = c.localName, inner = inline(c);
+    return { strong: `<b>${inner}</b>`, emphasis: `<i>${inner}</i>`, strikethrough: `<s>${inner}</s>`, sub: `<sub>${inner}</sub>`, sup: `<sup>${inner}</sup>`, code: `<code>${inner}</code>`, a: inner, image: bins[href(c)] ? `<img src="${bins[href(c)]}">` : '' }[t] ?? inner;
+  }).join('');
+  const block = (n, level) => [...n.children].map((c) => {
+    switch (c.localName) {
+      case 'title': return `<h${Math.min(level, 6)}>${[...c.children].map(inline).join('<br>')}</h${Math.min(level, 6)}>`;
+      case 'subtitle': return `<h${Math.min(level + 1, 6)}>${inline(c)}</h${Math.min(level + 1, 6)}>`;
+      case 'p': return `<p>${inline(c)}</p>`;
+      case 'empty-line': return '<p><br></p>';
+      case 'section': return block(c, level + 1);
+      case 'epigraph': case 'cite': return `<blockquote>${block(c, level)}</blockquote>`;
+      case 'text-author': return `<p><i>${inline(c)}</i></p>`;
+      case 'poem': case 'stanza': return block(c, level);
+      case 'v': return `<p>${inline(c)}</p>`;
+      case 'image': return bins[href(c)] ? `<p><img src="${bins[href(c)]}"></p>` : '';
+      case 'table': return '<table>' + [...c.children].map((tr) => '<tr>' + [...tr.children].map((td) => `<td>${inline(td)}</td>`).join('') + '</tr>').join('') + '</table>';
+      default: return '';
+    }
+  }).join('');
+  let html = '';
+  for (const body of d.getElementsByTagName('body')) { if (body.getAttribute('name') === 'notes') html += '<hr>'; html += block(body, 1); }
+  return { html: html || '<p></p>', title, author };
+}
+export function writeFb2({ title, author = '', html }) {
+  const x = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const d = document.createElement('div'); d.innerHTML = html;
+  const binaries = []; let imgN = 0;
+  const inline = (n) => [...n.childNodes].map((c) => {
+    if (c.nodeType === 3) return x(c.textContent);
+    if (c.nodeType !== 1) return '';
+    const t = c.tagName, inner = inline(c);
+    if (t === 'B' || t === 'STRONG') return `<strong>${inner}</strong>`;
+    if (t === 'I' || t === 'EM') return `<emphasis>${inner}</emphasis>`;
+    if (t === 'S' || t === 'STRIKE' || t === 'DEL') return `<strikethrough>${inner}</strikethrough>`;
+    if (t === 'SUB' || t === 'SUP') return `<${t.toLowerCase()}>${inner}</${t.toLowerCase()}>`;
+    if (t === 'BR') return ' ';
+    return inner;
+  }).join('');
+  const sections = []; let cur = { title: null, body: '' };
+  const push = (s) => { cur.body += s; };
+  const walk = (node) => {
+    for (const n of node.childNodes) {
+      if (n.nodeType === 3) { if (n.textContent.trim()) push(`<p>${x(n.textContent.trim())}</p>`); continue; }
+      if (n.nodeType !== 1) continue;
+      const t = n.tagName;
+      if (/^H[1-6]$/.test(t)) {
+        if (cur.body || cur.title) sections.push(cur);
+        cur = { title: inline(n), body: '' };
+      } else if (t === 'IMG') {
+        const m = (n.getAttribute('src') || '').match(/^data:([^;]+);base64,(.*)$/);
+        if (m) { const id = 'img' + ++imgN; binaries.push(`<binary id="${id}" content-type="${m[1]}">${m[2]}</binary>`); push(`<image l:href="#${id}"/>`); }
+      } else if (t === 'TABLE') {
+        n.querySelectorAll('tr').forEach((tr) => push(`<p>${[...tr.children].map((td) => inline(td)).join(' | ')}</p>`));
+      } else if (t === 'UL' || t === 'OL') {
+        [...n.children].forEach((li, i) => push(`<p>${t === 'OL' ? i + 1 + '.' : '•'} ${inline(li)}</p>`));
+      } else if (t === 'BLOCKQUOTE') { push('<cite>'); walk(n); push('</cite>'); }
+      else if (t === 'HR') push('<empty-line/>');
+      else if (t === 'PRE') n.textContent.split('\n').forEach((l) => push(l.trim() ? `<p>${x(l)}</p>` : '<empty-line/>'));
+      else if (n.querySelector('p,div,h1,h2,h3,h4,h5,h6,table,ul,ol,img,pre,blockquote')) {
+        if (n.querySelector('img') && !n.querySelector('p,div,h1,h2,h3,table,ul,ol')) { walk(n); }
+        else walk(n);
+      } else { const s = inline(n).trim(); push(s ? `<p>${s}</p>` : '<empty-line/>'); }
+    }
+  };
+  walk(d);
+  sections.push(cur);
+  const parts = author.trim().split(/\s+/);
+  const body = sections.map((s) => `<section>${s.title ? `<title><p>${s.title}</p></title>` : ''}${s.body || '<empty-line/>'}</section>`).join('\n');
+  return `<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+<description><title-info><genre>prose</genre><author><first-name>${x(parts[0] || '')}</first-name><last-name>${x(parts.slice(1).join(' ') || '')}</last-name></author><book-title>${x(title)}</book-title><lang>ru</lang></title-info>
+<document-info><author><nickname>DocMaster</nickname></author><program-used>DocMaster</program-used><date>${new Date().toISOString().slice(0, 10)}</date><id>${Date.now()}</id><version>1.0</version></document-info></description>
+<body><title><p>${x(title)}</p></title>
+${body}
+</body>
+${binaries.join('\n')}
+</FictionBook>`;
+}

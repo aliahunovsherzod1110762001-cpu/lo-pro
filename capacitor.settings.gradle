@@ -1,0 +1,12 @@
+// Библиотеки Capacitor лежат в папке libs (проект не требует Node.js)
+include ':capacitor-android'
+project(':capacitor-android').projectDir = new File(settingsDir, 'libs/capacitor-android')
+
+include ':capacitor-app'
+project(':capacitor-app').projectDir = new File(settingsDir, 'libs/capacitor-app')
+
+include ':capacitor-filesystem'
+project(':capacitor-filesystem').projectDir = new File(settingsDir, 'libs/capacitor-filesystem')
+
+include ':capacitor-share'
+project(':capacitor-share').projectDir = new File(settingsDir, 'libs/capacitor-share')

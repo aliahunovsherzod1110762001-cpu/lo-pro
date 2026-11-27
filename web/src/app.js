@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '2.6.1';
+const APP_VERSION = '2.6.2';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -152,12 +152,12 @@ $('zipInput').addEventListener('change', async (e) => {
 
 async function openFile(file, opts = {}) {
   busy(true, 'Открываю файл…'); const T0 = performance.now(); const tl = (m) => { if (window.__loproDebug) console.log('T ' + m + ' ' + Math.round(performance.now() - T0)); };
-  if (doc) savePos();
+  if (doc) { savePos(); stopAuto(); await stopTts(); }
   const d = await loadDoc(file); tl('load');
   if (d.type === 'xlsx') activeSheet = 0;
   if (['epub', 'fb2'].includes(d.kind)) d.reflow = true; // книги — сразу в режиме чтения
   const m = await library.remember(file, { type: d.type, kind: d.kind, title: d.meta?.title || '', author: d.meta?.author || '' });
-  tl('remember'); if (m) { d.libId = m.id; d.savedPos = m.pos; d.bookmarks = m.bookmarks || []; if (d.type === 'rich' && typeof m.reflow === 'boolean') d.reflow = m.reflow; } // режим чтения запоминается для каждого файла
+  tl('remember'); if (m) { d.libId = m.id; d.savedPos = m.pos; d.bookmarks = m.bookmarks || []; if (d.type === 'rich' && typeof m.reflow === 'boolean') d.reflow = m.reflow; d.ttsPos = m.tts || null; d.posAt = m.posAt || 0; } // режим чтения запоминается для каждого файла
   d.srcUri = opts.uri || m?.srcUri || ''; d.srcPath = opts.path || m?.srcPath || '';
   if (m && (opts.uri || opts.path)) library.update(m.id, { ...(opts.uri ? { srcUri: opts.uri } : {}), ...(opts.path ? { srcPath: opts.path } : {}) });
   if (!d.srcPath && d.srcUri && FB) FB.pathFromUri({ uri: d.srcUri }).then((r) => { if (r?.path) { d.srcPath = r.path; if (m) library.update(m.id, { srcPath: r.path }); } }).catch(() => {});
@@ -1571,9 +1571,32 @@ function trackPos() {
   clearTimeout(posTimer);
   posTimer = setTimeout(savePos, 700);
 }
-function savePos() { if (!doc?.libId || doc.ready === false || !isReadable()) return; const pos = getPos(); if (pos) { doc.savedPos = pos; return library.update(doc.libId, { pos, progress: pos.frac, openedAt: Date.now() }); } }
+function savePos() {
+  if (!doc?.libId || doc.ready === false || !isReadable()) return;
+  const pos = getPos(); if (!pos) return;
+  const now = Date.now(); doc.savedPos = pos;
+  const patch = { pos, progress: pos.frac, openedAt: now };
+  if (ttsPanel && ttsList.length && ttsDoc === doc) { doc.ttsPos = patch.tts = { i: ttsI, s: Math.max(0, ttsS), n: ttsList.length, at: now }; } // слушали — запоминаем место чтения вслух
+  else { doc.posAt = patch.posAt = now; } // листали сами
+  return library.update(doc.libId, patch);
+}
+// место чтения вслух: сохраняется при смене абзаца, паузе и закрытии панели (и в фоне)
+let ttsSaveT = 0;
+function saveTtsPos(force) {
+  if (!doc?.libId || !ttsList.length || ttsDoc !== doc) return;
+  const now = Date.now(); if (!force && now - ttsSaveT < 4000) return; ttsSaveT = now;
+  doc.ttsPos = { i: ttsI, s: Math.max(0, ttsS), n: ttsList.length, at: now };
+  library.update(doc.libId, { tts: doc.ttsPos });
+}
+// с какого места начинать «Вслух»: где закончили слушать, если после этого не уходили листанием в другое место
+function ttsResumeAt(screenI) {
+  const t = doc.ttsPos; if (!t || t.n !== ttsList.length || t.i >= ttsList.length) return null;
+  const near = Math.abs(t.i - screenI) <= (doc.type === 'pdf' ? 1 : 40);
+  return (t.at || 0) >= (doc.posAt || 0) - 1500 || near ? t : null;
+}
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && doc) savePos();
+  if (!document.hidden && doc && ttsPanel) saveTtsPos(true);
   if (!document.hidden && ttsPanel && ttsList[ttsI]?.sents) ttsHighlight(ttsList[ttsI], ttsList[ttsI].sents[ttsS]); // вернулись — показать, где читается
 });
 function updateProgress() {
@@ -1957,7 +1980,7 @@ function ttsHighlight(ch, sent) {
 function ttsClearHl() { document.querySelectorAll('.tts-pdfhl').forEach((x) => x.remove()); document.querySelectorAll('.tts-cur').forEach((x) => x.classList.remove('tts-cur')); if (hlOK) CSS.highlights.delete('tts'); }
 
 // --- состояние и цикл чтения ---
-let ttsList = [], ttsI = 0, ttsS = 0, ttsRun = 0, ttsPanel = false;
+let ttsDoc = null, ttsList = [], ttsI = 0, ttsS = 0, ttsRun = 0, ttsPanel = false;
 async function ttsLoad(ch) {
   if (ch.sents) return ch.sents;
   let text = ch.text;
@@ -2033,7 +2056,7 @@ async function ttsBatch(fromI, fromS, max = 400) {
 // события движка (одинаковые для телефона и браузера)
 function onProgress(k) {
   const m = ttsMeta[k]; if (!m) return;
-  ttsI = m.i; ttsS = m.s; const ch = ttsList[ttsI];
+  const moved = m.i !== ttsI; ttsI = m.i; ttsS = m.s; const ch = ttsList[ttsI]; saveTtsPos(moved);
   if (ch?.sents && !document.hidden) { const sc = scroller(), st = sc?.scrollTop; ttsHighlight(ch, ch.sents[ttsS]); if (!RP.ttsFollow && sc && ch.off == null) sc.scrollTop = st; if (!RP.ttsHl) ttsClearHl(); }
   ttsStatus();
 }
@@ -2112,20 +2135,21 @@ function ttsPlay() {
   if (!ttsDirty) { ttsOn = true; ttsUpdate(); ENG.resume(); return; }
   ttsStart().catch(fail);
 }
-function ttsPause() { ttsOn = false; ENG.pause(); ttsUpdate(); }
+function ttsPause() { ttsOn = false; ENG.pause(); ttsUpdate(); saveTtsPos(true); }
 function ttsSkip(d) { if (d === 0) { ttsDirty = true; if (ttsOn) ttsGo(ttsI, ttsS); return; } ttsGo(ttsI + d, 0); }
 // открыть панель «Вслух» (без автостарта)
 function openTtsPanel() {
   stopAuto();
-  ttsList = ttsBuildList(); if (!ttsList.length) return toast('Нечего читать');
+  ttsList = ttsBuildList(); ttsDoc = doc; if (!ttsList.length) return toast('Нечего читать');
   ttsChars = [0]; for (const c of ttsList) ttsChars.push(ttsChars[ttsChars.length - 1] + (c.text ? c.text.length : 1500));
-  ttsI = ttsStartIndex(); ttsS = 0; ttsPanel = true; ttsDirty = true;
+  ttsI = ttsStartIndex(); ttsS = 0; const rs = ttsResumeAt(ttsI); if (rs) { ttsI = rs.i; ttsS = rs.s; } ttsPanel = true; ttsDirty = true;
   document.body.classList.add('ttsmode'); $('ttspanel').classList.remove('hidden');
   ttsUpdate(); ttsStatus();
-  const ch = ttsList[ttsI]; ttsLoad(ch).then((ss) => ttsHighlight(ch, ss[0]));
+  const ch = ttsList[ttsI]; ttsLoad(ch).then((ss) => { if (ttsS >= ss.length) ttsS = 0; ttsHighlight(ch, ss[ttsS]); ttsStatus(); });
+  if (rs) toast('Продолжаю чтение вслух с места, где вы остановились');
 }
 async function stopTts() { // закрыть панель полностью
-  const was = ttsPanel || ttsOn;
+  const was = ttsPanel || ttsOn; if (ttsPanel) saveTtsPos(true);
   ttsOn = false; ttsPanel = false; ttsDirty = true;
   document.body.classList.remove('ttsmode'); $('ttspanel').classList.add('hidden');
   ttsClearHl(); if (was) { try { await ENG.stop(); } catch (e) { /* */ } }

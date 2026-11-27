@@ -26,6 +26,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(IncomingFilePlugin.class);
         registerPlugin(FileSaverPlugin.class);
         registerPlugin(SpeechPlugin.class);
+        registerPlugin(ReadAloudPlugin.class);
         super.onCreate(savedInstanceState);
     }
 

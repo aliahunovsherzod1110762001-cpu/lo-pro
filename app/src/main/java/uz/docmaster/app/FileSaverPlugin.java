@@ -74,9 +74,40 @@ public class FileSaverPlugin extends Plugin {
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         String init = call.getString("initialUri", "");
         if (init != null && !init.isEmpty() && android.os.Build.VERSION.SDK_INT >= 26) {
-            try { i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(init)); } catch (Exception ignored) {}
+            try { Uri f = folderOf(Uri.parse(init)); i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, f != null ? f : Uri.parse(init)); } catch (Exception ignored) {}
         }
         startActivityForResult(call, i, "onPick");
+    }
+
+    /** Папка, в которой лежит файл: чтобы выбор сразу открылся там (например, «Загрузки»). */
+    static Uri folderOf(Uri u) {
+        final String EXT = "com.android.externalstorage.documents";
+        String rel = null; // путь от корня памяти телефона, например "Download"
+        try {
+            String auth = u.getAuthority() == null ? "" : u.getAuthority();
+            String path = Uri.decode(u.toString());
+            if (auth.equals(EXT) && path.contains("/document/")) {
+                String id = DocumentsContract.getDocumentId(u); // primary:Download/книга.fb2
+                int c = id.indexOf(':'), sl = id.lastIndexOf('/');
+                String vol = c > 0 ? id.substring(0, c) : "primary";
+                String parent = sl > c ? id.substring(0, sl) : vol + ":";
+                return DocumentsContract.buildDocumentUri(EXT, parent);
+            }
+            if (auth.equals("com.android.providers.downloads.documents")) {
+                String id = DocumentsContract.getDocumentId(u);
+                if (id.startsWith("raw:")) path = id.substring(4); else rel = "Download";
+            }
+            if (rel == null) {
+                int i = path.indexOf("/storage/emulated/0/");
+                if (i >= 0) rel = path.substring(i + "/storage/emulated/0/".length());
+                else for (String root : new String[]{"/external_files/", "/external/", "/root/storage/emulated/0/", "/primary/", "/sdcard/"}) {
+                    int j = path.indexOf(root); if (j >= 0) { rel = path.substring(j + root.length()); break; }
+                }
+                if (rel != null) { int sl = rel.lastIndexOf('/'); rel = sl > 0 ? rel.substring(0, sl) : ""; }
+            }
+            if (rel != null) return DocumentsContract.buildDocumentUri(EXT, "primary:" + rel);
+        } catch (Exception ignored) {}
+        return null;
     }
 
     @ActivityCallback

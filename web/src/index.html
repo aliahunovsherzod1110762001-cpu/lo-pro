@@ -46,11 +46,11 @@
   <div class="about-head">
     <div class="logo">📄</div>
     <h1>Lo Pro Документ</h1>
-    <div class="ver" id="aboutVer">Версия 2.2</div>
+    <div class="ver" id="aboutVer">Версия 2.3</div>
   </div>
   <div class="about-card">
     <div class="row"><span>Разработчик</span><b>Lo Pro</b></div>
-    <div class="row"><span>Версия</span><b id="aboutVer2">2.2</b></div>
+    <div class="row"><span>Версия</span><b id="aboutVer2">2.3</b></div>
     <div class="row"><span>Платформа</span><b>Android</b></div>
   </div>
   <div class="about-card text">
@@ -63,6 +63,12 @@
   <div id="licList" class="about-card list"><div class="muted" style="padding:12px">Загрузка…</div></div>
   <p class="about-sub">Распаковка RAR основана на исходном коде UnRAR © Alexander L. Roshal. Код UnRAR не может использоваться для создания архиватора, совместимого с RAR (WinRAR), и для воссоздания алгоритма сжатия RAR. Приложение только распаковывает RAR-архивы.</p>
 </main>
+
+<div id="ttsCfg" class="hidden">
+  <div class="toc-head"><button id="cfgClose" class="icon-btn" aria-label="Назад">&#8592;</button><div>Чтение вслух — настройки</div></div>
+  <div id="cfgTabs"></div>
+  <div id="cfgBody"></div>
+</div>
 
 <div id="tocScreen" class="hidden">
   <div class="toc-head"><button id="tocClose" class="icon-btn" aria-label="Закрыть">☰</button><div id="tocTitle"></div></div>
@@ -201,7 +207,7 @@
       <button id="ttsPlay" class="tp-play">▶</button>
       <button id="ttsFwd" title="Следующее предложение">⏩</button>
       <button id="ttsNext" title="Следующий абзац">⏭</button>
-      <button id="ttsSet" class="tp-x" title="Голос и язык">🗣</button>
+      <button id="ttsSet" class="tp-x" title="Все настройки чтения">⚙️</button>
     </div>
     <div class="tp-more">
       <div class="tp-btns"><button id="ttsSet2">🗣 Изменить голос / язык</button><button id="ttsSleepBtn">🌙 Таймер</button><button id="ttsReset" class="tp-reset" title="Скорость 1.00, тон 1.05">↺</button></div>

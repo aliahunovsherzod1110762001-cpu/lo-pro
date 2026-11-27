@@ -117,19 +117,28 @@ export function readEpub(buffer) {
   const manifest = {};
   for (const it of opf.getElementsByTagNameNS('*', 'item')) manifest[it.getAttribute('id')] = it.getAttribute('href');
   let html = '';
-  for (const ref of opf.getElementsByTagNameNS('*', 'itemref')) {
-    const href = manifest[ref.getAttribute('idref')]; if (!href) continue;
-    const path = resolvePath(base, href.split('#')[0]);
+  // ссылки внутри книги (оглавление, сноски) ведут на другие файлы: превращаем их в переходы внутри одной страницы
+  const spine = [...opf.getElementsByTagNameNS('*', 'itemref')].map((r) => manifest[r.getAttribute('idref')]).filter(Boolean).map((h) => resolvePath(base, h.split('#')[0]));
+  const keyOf = new Map(spine.map((p, i) => [p, 'f' + i]));
+  for (const path of spine) {
     const data = get(path); if (!data) continue;
+    const key = keyOf.get(path);
     const d = new DOMParser().parseFromString(strFromU8(data), path.endsWith('.html') || path.endsWith('.htm') ? 'text/html' : 'application/xhtml+xml');
     const body = d.body || d.getElementsByTagName('body')[0]; if (!body) continue;
     body.querySelectorAll('script,style,link').forEach((n) => n.remove());
+    body.querySelectorAll('[id]').forEach((n) => n.setAttribute('id', key + '_' + n.getAttribute('id')));
+    body.querySelectorAll('a[href]').forEach((a) => {
+      const h = a.getAttribute('href'); if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return; // внешняя ссылка
+      const [p, hash] = h.split('#'); const tk = p ? keyOf.get(resolvePath(dirOf(path), decodeURIComponent(p))) : key;
+      if (!tk) { a.removeAttribute('href'); return; }
+      a.setAttribute('href', '#' + (hash ? tk + '_' + hash : tk + '__start'));
+    });
     body.querySelectorAll('img, image').forEach((im) => {
       const src = im.getAttribute('src') || im.getAttribute('xlink:href') || im.getAttribute('href');
       const ip = src && resolvePath(dirOf(path), src); const idata = ip && get(ip);
       if (idata) { const img = document.createElement('img'); img.src = toDataUrl(idata, ip); im.replaceWith(img); } else im.remove();
     });
-    html += new XMLSerializer().serializeToString(body).replace(/^<body[^>]*>|<\/body>$/g, '').replace(/ xmlns(:\w+)?="[^"]*"/g, '');
+    html += `<div id="${key}__start"></div>` + new XMLSerializer().serializeToString(body).replace(/^<body[^>]*>|<\/body>$/g, '').replace(/ xmlns(:\w+)?="[^"]*"/g, '');
   }
   return { html: html || '<p></p>', title, author };
 }

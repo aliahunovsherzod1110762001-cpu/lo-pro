@@ -28,9 +28,10 @@ export async function remember(file, info = {}) {
   try {
     const old = await getMeta(id);
     const m = { id, name: file.name, size: file.size, progress: 0, pos: null, bookmarks: [], ...(old || {}), ...info, openedAt: Date.now() };
-    if (!old && file.size <= MAX_FILE) await tx('files', 'readwrite', (s) => s.put(file.slice(0, file.size, file.type), id));
     if (!old && file.size > MAX_FILE) m.noCopy = true;
     await tx('meta', 'readwrite', (s) => s.put(m));
+    // копия файла для «Истории» сохраняется в фоне — открытие большой книги не ждёт
+    if (!old && file.size <= MAX_FILE) tx('files', 'readwrite', (s) => s.put(file.slice(0, file.size, file.type), id)).catch((e) => console.warn('library file', e));
     // ограничиваем размер истории
     const all = await list();
     for (const x of all.slice(MAX_ITEMS)) await forget(x.id);

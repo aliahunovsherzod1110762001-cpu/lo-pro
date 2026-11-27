@@ -6,7 +6,7 @@ Android-приложение для просмотра, редактирован
 
 ## 📥 Скачать APK
 
-**Последняя версия — 2.5:** [📥 LoPro-Dokument-2.5.apk](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.5.apk)
+**Последняя версия — 2.6:** [📥 LoPro-Dokument-2.6.apk](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.6.apk)
 
 Откройте ссылку, файл скачается; затем установите его на Android (разрешите установку из этого источника).
 
@@ -14,6 +14,7 @@ Android-приложение для просмотра, редактирован
 
 | Версия | Дата | Что нового | Скачать |
 |---|---|---|---|
+| **2.6** | 28.11.2026 | Быстрое открытие больших электронных книг | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.6.apk) |
 | **2.5** | 27.11.2026 | Регулярные выражения в «Произношении» | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.5.apk) |
 | **2.4** | 27.11.2026 | Встроенный проводник | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.4.apk) |
 | **2.3** | 27.11.2026 | Чтение вслух в фоне, глубокие настройки | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.3.apk) |

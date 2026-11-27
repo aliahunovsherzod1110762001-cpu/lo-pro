@@ -120,26 +120,44 @@ export function readEpub(buffer) {
   // ссылки внутри книги (оглавление, сноски) ведут на другие файлы: превращаем их в переходы внутри одной страницы
   const spine = [...opf.getElementsByTagNameNS('*', 'itemref')].map((r) => manifest[r.getAttribute('idref')]).filter(Boolean).map((h) => resolvePath(base, h.split('#')[0]));
   const keyOf = new Map(spine.map((p, i) => [p, 'f' + i]));
+  // Быстрая обработка без построения DOM для каждой главы (большие книги — тысячи глав)
+  const blobs = new Map();
+  const blobFor = (ip) => {
+    if (blobs.has(ip)) return blobs.get(ip);
+    const idata = get(ip); if (!idata) return null;
+    const url = URL.createObjectURL(new Blob([idata], { type: MIME_IMG[ip.split('.').pop().toLowerCase()] || 'image/jpeg' }));
+    blobs.set(ip, url); return url;
+  };
+  const VOID = /^(br|img|hr|input|meta|link|col|area|base|wbr|source|param|embed|track)$/i;
+  const parts = [];
   for (const path of spine) {
     const data = get(path); if (!data) continue;
-    const key = keyOf.get(path);
-    const d = new DOMParser().parseFromString(strFromU8(data), path.endsWith('.html') || path.endsWith('.htm') ? 'text/html' : 'application/xhtml+xml');
-    const body = d.body || d.getElementsByTagName('body')[0]; if (!body) continue;
-    body.querySelectorAll('script,style,link').forEach((n) => n.remove());
-    body.querySelectorAll('[id]').forEach((n) => n.setAttribute('id', key + '_' + n.getAttribute('id')));
-    body.querySelectorAll('a[href]').forEach((a) => {
-      const h = a.getAttribute('href'); if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return; // внешняя ссылка
-      const [p, hash] = h.split('#'); const tk = p ? keyOf.get(resolvePath(dirOf(path), decodeURIComponent(p))) : key;
-      if (!tk) { a.removeAttribute('href'); return; }
-      a.setAttribute('href', '#' + (hash ? tk + '_' + hash : tk + '__start'));
+    const key = keyOf.get(path); const dir = dirOf(path);
+    let text = strFromU8(data);
+    const bm = text.match(/<body[^>]*>([\s\S]*)<\/body>/i); let inner = bm ? bm[1] : text.replace(/^[\s\S]*?<html[^>]*>|<\/html>\s*$/gi, '');
+    inner = inner.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, '').replace(/<(link|meta)\b[^>]*>/gi, '').replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '');
+    // самозакрытые теги XHTML (<a id="x"/>) понятны HTML только как пара
+    inner = inner.replace(/<([a-zA-Z][\w:-]*)((?:\s[^<>]*?)?)\s*\/>/g, (m, t, at) => (VOID.test(t) ? `<${t}${at}>` : `<${t}${at}></${t}>`));
+    // картинки внутри svg (обложки) → обычные
+    inner = inner.replace(/<svg\b[\s\S]*?<\/svg>/gi, (svg) => { const m = svg.match(/<image\b[^>]*?(?:xlink:)?href=(["'])(.*?)\1/i); return m ? `<img src="${m[2]}">` : ''; });
+    inner = inner.replace(/<img\b([^>]*)>/gi, (m, at) => {
+      const sm = at.match(/\ssrc=(["'])(.*?)\1/i); if (!sm || /^(data|blob|https?):/i.test(sm[2])) return m;
+      const url = blobFor(resolvePath(dir, decodeURIComponent(sm[2].split('#')[0])));
+      return url ? `<img${at.replace(sm[0], ` src="${url}"`)} loading="lazy" decoding="async">` : '';
     });
-    body.querySelectorAll('img, image').forEach((im) => {
-      const src = im.getAttribute('src') || im.getAttribute('xlink:href') || im.getAttribute('href');
-      const ip = src && resolvePath(dirOf(path), src); const idata = ip && get(ip);
-      if (idata) { const img = document.createElement('img'); img.src = toDataUrl(idata, ip); im.replaceWith(img); } else im.remove();
+    inner = inner.replace(/(\s)id=(["'])(.*?)\2/gi, (m, sp, q, v) => `${sp}id="${key}_${v}"`);
+    inner = inner.replace(/(<a\b[^>]*?\s)href=(["'])(.*?)\2/gi, (m, pre, q, h) => {
+      h = h.replace(/&amp;/g, '&');
+      if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return m; // внешняя ссылка
+      const [p, hash] = h.split('#'); let tk = key;
+      if (p) { try { tk = keyOf.get(resolvePath(dir, decodeURIComponent(p))); } catch (e) { tk = null; } }
+      return tk ? `${pre}href="#${hash ? tk + '_' + hash : tk + '__start'}"` : pre.trimEnd();
     });
-    html += `<div id="${key}__start"></div>` + new XMLSerializer().serializeToString(body).replace(/^<body[^>]*>|<\/body>$/g, '').replace(/ xmlns(:\w+)?="[^"]*"/g, '');
+    inner = inner.replace(/\sxmlns(:\w+)?=(["'])[^"']*\2/g, '').replace(/<\/?(epub|ops):[^>]*>/gi, '');
+    // каждая глава — отдельный блок: телефон рисует только видимые главы
+    parts.push(`<div class="epch" id="${key}__start" style="contain-intrinsic-block-size:auto ${Math.max(300, Math.round(inner.length / 3))}px">${inner}</div>`);
   }
+  html = parts.join('');
   return { html: html || '<p></p>', title, author };
 }
 function htmlToXhtml(html) {
@@ -190,7 +208,9 @@ export function readFb2(buffer) {
   const d = parseXml(xml);
   if (d.getElementsByTagName('parsererror').length) throw new Error('Файл FB2 повреждён');
   const bins = {};
-  for (const b of d.getElementsByTagName('binary')) bins[b.getAttribute('id')] = `data:${b.getAttribute('content-type') || 'image/jpeg'};base64,${b.textContent.replace(/\s/g, '')}`;
+  for (const b of d.getElementsByTagName('binary')) { // картинки — blob:-ссылки (быстрее и экономнее, чем огромные строки)
+    try { const bin = atob(b.textContent.replace(/\s/g, '')); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); bins[b.getAttribute('id')] = URL.createObjectURL(new Blob([u], { type: b.getAttribute('content-type') || 'image/jpeg' })); } catch (e) { /* повреждённая картинка */ }
+  }
   const ti = d.getElementsByTagName('title-info')[0];
   const title = ti?.getElementsByTagName('book-title')[0]?.textContent || '';
   const a = ti?.getElementsByTagName('author')[0];
@@ -200,7 +220,7 @@ export function readFb2(buffer) {
     if (c.nodeType === 3) return esc(c.textContent);
     if (c.nodeType !== 1) return '';
     const t = c.localName, inner = inline(c);
-    return { strong: `<b>${inner}</b>`, emphasis: `<i>${inner}</i>`, strikethrough: `<s>${inner}</s>`, sub: `<sub>${inner}</sub>`, sup: `<sup>${inner}</sup>`, code: `<code>${inner}</code>`, a: inner, image: bins[href(c)] ? `<img src="${bins[href(c)]}">` : '' }[t] ?? inner;
+    return { strong: `<b>${inner}</b>`, emphasis: `<i>${inner}</i>`, strikethrough: `<s>${inner}</s>`, sub: `<sub>${inner}</sub>`, sup: `<sup>${inner}</sup>`, code: `<code>${inner}</code>`, a: inner, image: bins[href(c)] ? `<img src="${bins[href(c)]}" loading="lazy" decoding="async">` : '' }[t] ?? inner;
   }).join('');
   const block = (n, level) => [...n.children].map((c) => {
     switch (c.localName) {
@@ -208,12 +228,12 @@ export function readFb2(buffer) {
       case 'subtitle': return `<h${Math.min(level + 1, 6)}>${inline(c)}</h${Math.min(level + 1, 6)}>`;
       case 'p': return `<p>${inline(c)}</p>`;
       case 'empty-line': return '<p><br></p>';
-      case 'section': return block(c, level + 1);
+      case 'section': { const inner = block(c, level + 1); return level === 1 ? `<div class="epch" style="contain-intrinsic-block-size:auto ${Math.max(300, Math.round(inner.length / 3))}px">${inner}</div>` : inner; } // глава — отдельный блок
       case 'epigraph': case 'cite': return `<blockquote>${block(c, level)}</blockquote>`;
       case 'text-author': return `<p><i>${inline(c)}</i></p>`;
       case 'poem': case 'stanza': return block(c, level);
       case 'v': return `<p>${inline(c)}</p>`;
-      case 'image': return bins[href(c)] ? `<p><img src="${bins[href(c)]}"></p>` : '';
+      case 'image': return bins[href(c)] ? `<p><img src="${bins[href(c)]}" loading="lazy" decoding="async"></p>` : '';
       case 'table': return '<table>' + [...c.children].map((tr) => '<tr>' + [...tr.children].map((td) => `<td>${inline(td)}</td>`).join('') + '</tr>').join('') + '</table>';
       default: return '';
     }

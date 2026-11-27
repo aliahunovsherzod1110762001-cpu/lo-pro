@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '2.5';
+const APP_VERSION = '2.6';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -151,19 +151,19 @@ $('zipInput').addEventListener('change', async (e) => {
 });
 
 async function openFile(file, opts = {}) {
-  busy(true, 'Открываю файл…');
+  busy(true, 'Открываю файл…'); const T0 = performance.now(); const tl = (m) => { if (window.__loproDebug) console.log('T ' + m + ' ' + Math.round(performance.now() - T0)); };
   if (doc) savePos();
-  const d = await loadDoc(file);
+  const d = await loadDoc(file); tl('load');
   if (d.type === 'xlsx') activeSheet = 0;
   if (['epub', 'fb2'].includes(d.kind)) d.reflow = true; // книги — сразу в режиме чтения
   const m = await library.remember(file, { type: d.type, kind: d.kind, title: d.meta?.title || '', author: d.meta?.author || '' });
-  if (m) { d.libId = m.id; d.savedPos = m.pos; d.bookmarks = m.bookmarks || []; }
+  tl('remember'); if (m) { d.libId = m.id; d.savedPos = m.pos; d.bookmarks = m.bookmarks || []; }
   d.srcUri = opts.uri || m?.srcUri || ''; d.srcPath = opts.path || m?.srcPath || '';
   if (m && (opts.uri || opts.path)) library.update(m.id, { ...(opts.uri ? { srcUri: opts.uri } : {}), ...(opts.path ? { srcPath: opts.path } : {}) });
   if (!d.srcPath && d.srcUri && FB) FB.pathFromUri({ uri: d.srcUri }).then((r) => { if (r?.path) { d.srcPath = r.path; if (m) library.update(m.id, { srcPath: r.path }); } }).catch(() => {});
   d.ready = false; doc = d; busy(false); sel = { r: 0, c: 0 };
   try {
-    await showViewer();
+    await showViewer(); tl('viewer');
     if (d.savedPos && doc === d && isReadable()) { restorePos(d.savedPos); updateProgress(); if ((d.savedPos.frac || 0) > 0.01) toast('Продолжаю с места, где вы остановились'); }
   } finally { d.ready = true; }
 }
@@ -335,6 +335,9 @@ async function render() {
     }
     if (doc.kind === 'doc') { const n = document.createElement('div'); n.className = 'note'; n.textContent = 'Старый формат .doc: показан текст и таблицы без оформления. Сохранение будет в .docx.'; c.appendChild(n); }
     c.classList.add('wordview');
+    // большая книга: телефон рисует только то, что на экране (иначе открытие занимает минуты)
+    if (doc.big == null) doc.big = ['epub', 'fb2'].includes(doc.kind) && ((doc.html || '').length > 600000 || (doc.html || '').split('<p', 400).length >= 400); // только электронные книги; Word и PDF не трогаем
+    c.classList.toggle('bigbook', !!doc.big);
     const host = document.createElement('div'); host.className = 'pagehost'; c.appendChild(host);
     if (doc.pages) { host.appendChild(doc.pages); $('docxStyles').innerHTML = doc.styleHtml || ''; } // уже открыт (возможно, с правками)
     else {
@@ -996,7 +999,13 @@ $('replAll').onclick = () => {
 $('findClose').onclick = () => $('findbar').classList.add('hidden');
 // строка состояния
 let wsTimer;
-function updateWordStatus() { if (!doc?.pages || doc.type !== 'rich') return; const st = wordStats(doc.pages); $('wordStatus').textContent = `Страниц: ${st.pages} · Слов: ${st.words} · Знаков: ${st.chars}`; }
+function updateWordStatus() {
+  if (!doc?.pages || doc.type !== 'rich') return;
+  if (doc.big) { // без пересчёта раскладки всей книги — по тексту
+    const n = (doc.html || '').replace(/<[^>]*>/g, '').length; // быстро, без раскладки
+    $('wordStatus').textContent = `≈ ${Math.max(1, Math.round(n / 1800))} стр. · ≈ ${Math.round(n / 6.5).toLocaleString('ru-RU')} слов · Знаков: ${n.toLocaleString('ru-RU')}`; return;
+  }
+  const st = wordStats(doc.pages); $('wordStatus').textContent = `Страниц: ${st.pages} · Слов: ${st.words} · Знаков: ${st.chars}`; }
 function scheduleWordStatus() { clearTimeout(wsTimer); wsTimer = setTimeout(updateWordStatus, 500); }
 // PDF из страниц Word — как они выглядят на экране
 // ---------- PDF из документа: рисуем по частям (телефон не умеет огромные картинки — иначе страницы пустые) ----------
@@ -1183,10 +1192,18 @@ async function getText() {
     case 'image': return ocrImage(doc.url);
   }
 }
+// картинки книги хранятся как blob:-ссылки (быстро); для сохранения в другие форматы встраиваем их в файл
+async function inlineBlobs(html) {
+  const urls = [...new Set((html || '').match(/blob:[^"'\s)<>]+/g) || [])];
+  for (const u of urls) {
+    try { const b = await (await fetch(u)).blob(); const d = await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); }); html = html.split(u).join(d); } catch (e) { /* */ }
+  }
+  return html;
+}
 async function getHtml(forBook) {
   switch (doc.type) {
     case 'txt': return forBook ? textToHtml(doc.text) : `<pre>${esc(doc.text)}</pre>`;
-    case 'rich': return doc.pages && doc.pages.isConnected ? semanticHtml(doc.pages) : doc.html;
+    case 'rich': return inlineBlobs(doc.pages && doc.pages.isConnected ? semanticHtml(doc.pages) : doc.html);
     case 'xlsx': return doc.sheets.map((s, i) => (doc.sheets.length > 1 ? `<h3>${esc(s.name)}</h3>` : '') + sheetHtml(s, rowsForExport(i))).join('<br>');
     case 'image': return forBook ? textToHtml(await getText()) : `<img src="${doc.url}">`;
     case 'pdf': return textToHtml(await pdfToText());

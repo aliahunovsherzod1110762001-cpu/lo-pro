@@ -192,7 +192,7 @@ section.lp-sec{background-image:repeating-linear-gradient(to bottom,transparent 
 .lp-pagebreak{border-top:2px dashed #9aa3bd;margin:14px 0;height:0;position:relative}
 .lp-pagebreak::after{content:"разрыв страницы";position:absolute;left:50%;top:-9px;transform:translateX(-50%);background:#fff;color:#8a93ad;font:11px system-ui;padding:0 6px}
 .docx-wrapper.reflow{width:100%!important;padding:0!important}
-.docx-wrapper.reflow>section.docx{width:auto!important;min-height:0!important;padding:14px 16px!important;margin:0!important;box-shadow:none!important;background-image:none}
+.docx-wrapper.reflow>section.docx{width:auto!important;align-self:stretch;min-height:0!important;padding:14px 16px!important;margin:0!important;box-shadow:none!important;background-image:none}
 .docx-wrapper.reflow img{max-width:100%!important;height:auto!important}
 .docx-wrapper.reflow table{max-width:100%}
 #fmtbar{flex-direction:column;align-items:stretch;gap:4px;overflow:hidden}
@@ -393,7 +393,7 @@ body.rtheme .toc-row.on{background:color-mix(in srgb,#5ad1d8 35%,var(--rbg))}
 .partnav button:disabled{opacity:.35}
 body.rtheme .partnav{color:var(--rfg)} body.rtheme .partnav button{background:transparent;color:var(--rfg);border-color:var(--bline)}
 /* огромные книги: рисуем только видимые абзацы */
-#content.reader.big .docx-wrapper.reflow>section.docx>article>*{content-visibility:auto;contain-intrinsic-size:auto 3.2em}
+#content.reader.big .docx-wrapper.reflow>section.docx>article>*{content-visibility:auto;contain-intrinsic-block-size:auto 3.2em}
 .partnav + textarea.txt{height:calc(100% - 48px);min-height:0}
 
 /* ---------- настройки чтения вслух (вкладки) ---------- */
@@ -442,3 +442,6 @@ body.rtheme .cfg-num{color:var(--rfg)}
 .dict-test button{border:1px solid var(--line);border-radius:10px;background:#f3f5f9;padding:0 12px;font-weight:600}
 .dict-out{font-size:14px;margin:8px 2px;min-height:18px;color:#333}
 body.rtheme .dict-help,body.rtheme .dict-out{color:var(--rfg)} body.rtheme .dict-help pre,body.rtheme .dict-help code{background:var(--bline)}
+#content.bigbook .docx-wrapper section.docx>article>*:not(.epch){content-visibility:auto;contain-intrinsic-block-size:auto 3.2em}
+#content.bigbook .docx-wrapper section.docx>article>.epch{content-visibility:auto}
+#content.bigbook .docx-wrapper section.docx>article>* img{content-visibility:visible}

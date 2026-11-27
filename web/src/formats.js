@@ -110,8 +110,10 @@ export function readEpub(buffer) {
   const opfPath = container.querySelector('rootfile').getAttribute('full-path');
   const opf = parseXml(strFromU8(get(opfPath)));
   const base = dirOf(opfPath);
-  const title = opf.getElementsByTagNameNS('*', 'title')[0]?.textContent || '';
-  const author = opf.getElementsByTagNameNS('*', 'creator')[0]?.textContent || '';
+  // мусорные метаданные (хеш вместо названия, «Unknown») не показываем
+  const clean = (t) => { t = (t || '').trim(); return /^[0-9a-f-]{16,}$/i.test(t) || /^(unknown|неизвестн\S*|untitled|без названия|n\/a|-)$/i.test(t) ? '' : t; };
+  const title = clean(opf.getElementsByTagNameNS('*', 'title')[0]?.textContent);
+  const author = clean(opf.getElementsByTagNameNS('*', 'creator')[0]?.textContent);
   const manifest = {};
   for (const it of opf.getElementsByTagNameNS('*', 'item')) manifest[it.getAttribute('id')] = it.getAttribute('href');
   let html = '';

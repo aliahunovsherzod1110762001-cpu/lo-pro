@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '2.0';
+const APP_VERSION = '2.1';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -1175,14 +1175,21 @@ async function getHtml(forBook) {
 }
 
 // ---------- рендеринг в картинку / PDF ----------
-async function htmlToCanvas(html) {
-  const html2canvas = (await import('html2canvas')).default;
+// HTML → картинки страниц (по частям: телефон не умеет одну огромную картинку)
+async function htmlToCanvases(html, maxPages = 500) {
   const box = document.createElement('div'); box.id = 'render-box'; box.innerHTML = html;
   document.body.appendChild(box);
-  await Promise.all([...box.querySelectorAll('img')].map((im) => (im.complete ? 0 : new Promise((r) => { im.onload = im.onerror = r; }))));
-  const w = Math.max(794, box.scrollWidth);
-  box.style.width = w + 'px';
-  try { return await html2canvas(box, { scale: 2, backgroundColor: '#ffffff', width: w, windowWidth: w }); } finally { box.remove(); }
+  try {
+    await Promise.all([...box.querySelectorAll('img')].map((im) => (im.complete ? 0 : new Promise((r) => { im.onload = im.onerror = r; }))));
+    const w = Math.max(794, box.scrollWidth); box.style.width = w + 'px';
+    const SC = 2, CH = Math.round(w * SC * 1.414);
+    const out = [];
+    const pager = makePager(CH, async (part) => { if (out.length < maxPages) out.push(part); });
+    await sliceRender(box, SC, 0, box.scrollHeight, (cv) => pager.push(cv), 'Создаю картинки');
+    await pager.end();
+    if (!out.length) { const c = document.createElement('canvas'); c.width = w * SC; c.height = 200; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); out.push(c); }
+    return out;
+  } finally { box.remove(); }
 }
 function isBlankRow(ctx, y, w) {
   const d = ctx.getImageData(0, y, w, 1).data;
@@ -1270,7 +1277,10 @@ const act = {
     const wb = XLSX.utils.book_new();
     let sheets;
     if (doc.type === 'xlsx') sheets = doc.sheets;
-    else if (doc.type === 'pdf') { // таблицы из PDF с оформлением
+    else if (doc.type === 'pdf' && !hasText(await pdfRawText())) { // скан: распознаём текст, строки — в ячейки
+      const t = await pdfToText(); busy(true, 'Создаю Excel…');
+      sheets = [{ name: 'Лист1', rows: t.split('\n').filter((l) => l.trim()).map((l) => l.split(/\t| {3,}/)), st: [], colW: [], rowH: [], merges: [] }];
+    } else if (doc.type === 'pdf') { // таблицы из PDF с оформлением
       const sh = await pdfToSheet(doc.pdf, pdfjsLib, (p, n) => busy(true, `Распознаю таблицы: страница ${p} из ${n}…`));
       sheets = [{ name: 'Лист1', ...sh }];
     } else if (doc.type === 'rich' && /<table/i.test(await getHtml())) {
@@ -1308,7 +1318,12 @@ const act = {
         pages.push({ blob: await canvasToBlob(cv), name: `${doc.base} - стр ${i}.png` });
       }
       busy(false); await deliver(pages);
-    } else { busy(true, 'Создаю картинку…'); const cv = await htmlToCanvas(await getHtml()); busy(false); await saveBlob(await canvasToBlob(cv), doc.base + '.png'); }
+    } else {
+      busy(true, 'Создаю картинку…'); const cvs = await htmlToCanvases(await getHtml());
+      if (cvs.length === 1) { busy(false); return saveBlob(await canvasToBlob(cvs[0]), doc.base + '.png'); }
+      const pages = []; for (const [i, cv] of cvs.entries()) pages.push({ blob: await canvasToBlob(cv), name: `${doc.base} - стр ${i + 1}.png` });
+      busy(false); await deliver(pages);
+    }
   },
   async editAsText() {
     busy(true, doc.type === 'image' ? 'Распознаю текст…' : 'Извлекаю текст…');
@@ -1319,7 +1334,8 @@ const act = {
   },
   async viewAsImage() {
     busy(true, 'Создаю картинку…');
-    const blob = await canvasToBlob(await htmlToCanvas(await getHtml())); busy(false);
+    const cvs = await htmlToCanvases(await getHtml(), 1); // первая страница
+    const blob = await canvasToBlob(cvs[0]); busy(false);
     doc = { name: doc.base + '.png', base: doc.base, kind: 'image', type: 'image', url: URL.createObjectURL(blob), buffer: await blob.arrayBuffer() };
     showViewer();
   },
@@ -1433,7 +1449,7 @@ const THEMES = {
 };
 const FONTS = { '': 'Как в книге', 'Georgia, "Times New Roman", serif': 'С засечками', 'Roboto, Arial, sans-serif': 'Без засечек', '"Courier New", monospace': 'Моноширинный' };
 const RP_KEY = 'lopro.reader';
-let RP = { theme: 'book', font: '', lh: 0, margin: 18, justify: true, warm: 0, dim: 0, zoom: 1, speed: 40, rate: 1 };
+let RP = { theme: 'book', font: '', lh: 0, margin: 18, justify: true, warm: 0, dim: 0, zoom: 1, speed: 40, rate: 1, pitch: 1.05 };
 try { Object.assign(RP, JSON.parse(localStorage.getItem(RP_KEY) || '{}')); } catch (e) { /* */ }
 const saveRP = () => { try { localStorage.setItem(RP_KEY, JSON.stringify(RP)); } catch (e) { /* */ } };
 
@@ -1501,12 +1517,7 @@ $('rProgress').addEventListener('input', (e) => { const sc = scroller(); if (sc)
 // ---------- касания: листание и полный экран ----------
 let lastTap = { t: 0, x: 0, y: 0 };
 $('content').addEventListener('click', (e) => {
-  if (doc && ttsPanel) { // в режиме «Вслух»: двойное касание выбирает место начала
-    const now = Date.now(), dbl = now - lastTap.t < 400 && Math.abs(e.clientX - lastTap.x) < 40 && Math.abs(e.clientY - lastTap.y) < 40;
-    lastTap = dbl ? { t: 0, x: 0, y: 0 } : { t: now, x: e.clientX, y: e.clientY };
-    if (dbl) ttsPickAt(e);
-    return;
-  }
+  if (doc && ttsPanel) return; // в режиме «Вслух» касания не листают — двойное касание выбирает место
   if (!doc || !isBookMode() || e.target.closest('a,button,input,select,textarea:not([readonly])')) return;
   if (getSelection().toString()) return;
   const sc = scroller(), r = $('content').getBoundingClientRect(), x = (e.clientX - r.left) / r.width;
@@ -1599,7 +1610,7 @@ $('autoFast').onclick = () => { RP.speed = Math.min(400, Math.round(RP.speed * 1
 
 // ---------- чтение вслух (любой синтезатор речи телефона: Google TTS, Samsung, RHVoice…) ----------
 const Speech = isNative ? registerPlugin('Speech') : null;
-RP = Object.assign({ ttsEngine: '', ttsVoices: {}, ttsNet: false, pitch: 1, ttsLang: 'auto', ttsSleep: 0, ttsDict: '' }, RP);
+RP = Object.assign({ ttsEngine: '', ttsVoices: {}, ttsNet: false, pitch: 1.05, ttsLang: 'auto', ttsSleep: 0, ttsDict: '' }, RP);
 let ttsOn = false, ttsJump = null, ttsReady = null, ttsSleepTimer = null, ttsInfo = null;
 async function ttsInit() {
   if (!Speech) return null;
@@ -1700,10 +1711,15 @@ function ttsHighlight(ch, sent) {
     if (Math.abs(ta.scrollTop - y) > ta.clientHeight / 3) ta.scrollTop = y;
   } else if (ch.page) {
     const p = $('content').querySelectorAll('.pdfpages .page')[ch.page - 1]; const cb = scroller().getBoundingClientRect();
-    if (p && (p.getBoundingClientRect().bottom < cb.top + 60 || p.getBoundingClientRect().top > cb.bottom - 60)) restorePos({ page: ch.page - 1 });
+    document.querySelectorAll('.tts-pdfhl').forEach((x) => x.remove());
+    if (!p) return;
+    const hits = sent && ch.items ? ch.items.filter((it) => it.e > sent.s && it.s < sent.e && it.w > 0) : [];
+    for (const it of hits) { const d = document.createElement('div'); d.className = 'tts-pdfhl'; Object.assign(d.style, { left: it.x * 100 + '%', top: it.y * 100 + '%', width: it.w * 100 + '%', height: it.h * 100 + '%' }); p.appendChild(d); }
+    const first = p.querySelector('.tts-pdfhl'); const tgt = first || p; const r = tgt.getBoundingClientRect();
+    if (r.top < cb.top + 40 || r.bottom > cb.bottom - 40) { if (first) scroller().scrollBy({ top: r.top - cb.top - cb.height / 3, behavior: 'smooth' }); else restorePos({ page: ch.page - 1 }); }
   }
 }
-function ttsClearHl() { document.querySelectorAll('.tts-cur').forEach((x) => x.classList.remove('tts-cur')); if (hlOK) CSS.highlights.delete('tts'); }
+function ttsClearHl() { document.querySelectorAll('.tts-pdfhl').forEach((x) => x.remove()); document.querySelectorAll('.tts-cur').forEach((x) => x.classList.remove('tts-cur')); if (hlOK) CSS.highlights.delete('tts'); }
 
 // --- состояние и цикл чтения ---
 let ttsList = [], ttsI = 0, ttsS = 0, ttsRun = 0, ttsPanel = false;
@@ -1711,12 +1727,22 @@ async function ttsLoad(ch) {
   if (ch.sents) return ch.sents;
   let text = ch.text;
   if (ch.page) {
-    const tc = await (await doc.pdf.getPage(ch.page)).getTextContent(); text = tc.items.map((x) => x.str + (x.hasEOL ? '\n' : ' ')).join('').replace(/[ \t]+/g, ' ');
+    const pg = await doc.pdf.getPage(ch.page); const tc = await pg.getTextContent(); const vp = pg.getViewport({ scale: 1 });
+    text = ''; ch.items = [];
+    for (const it of tc.items) { // запоминаем, где на странице лежит каждый кусок текста
+      if (it.str == null) continue;
+      const t = pdfjsLib.Util.transform(vp.transform, it.transform); const fh = Math.hypot(t[2], t[3]) || 10;
+      const start = text.length; text += it.str;
+      ch.items.push({ s: start, e: text.length, x: t[4] / vp.width, y: (t[5] - fh) / vp.height, w: (it.width * (vp.scale || 1)) / vp.width, h: (fh * 1.2) / vp.height });
+      text += it.hasEOL ? '\n' : (it.str && !/\s$/.test(it.str) ? ' ' : '');
+    }
     if (text.replace(/\s/g, '').length < 3) { // страница-картинка (скан) — распознаём текст, как в @Voice
       $('tpStatus').textContent = `Распознаю текст на странице ${ch.page}…`;
       text = (await ocrImage(await pdfPageCanvas(ch.page), '', true)).replace(/-\n(?=\p{Ll})/gu, '').replace(/([^.!?…:\n])\n(?!\n)/g, '$1 ');
     }
   }
+  // в PDF перенос строки — не конец предложения; слово с переносом «заме-/ти» склеиваем (длина текста не меняется)
+  if (ch.page) text = (text || '').replace(/-\n(?=\p{Ll})/gu, '\u200b\u200b').replace(/\n(?!\s*\n)/g, ' ');
   ch.sents = splitSentences(text || '');
   return ch.sents;
 }
@@ -1767,7 +1793,7 @@ async function stopTts() { // закрыть панель полностью
   ttsClearHl(); await haltSpeech();
 }
 function ttsBarLabel() { $('ttsRate').textContent = RP.rate.toFixed(2); $('tpRate').value = RP.rate; $('ttsPitchV').textContent = RP.pitch.toFixed(2); $('tpPitch').value = RP.pitch; }
-function ttsUpdate() { $('ttsPlay').textContent = ttsOn ? '⏸' : '▶'; $('ttsPlay').classList.toggle('on', ttsOn); ttsBarLabel(); $('ttsSleepBtn').textContent = RP.ttsSleep ? `⏾ ${RP.ttsSleep} мин` : '⏾ Таймер'; }
+function ttsUpdate() { $('ttsPlay').textContent = ttsOn ? '⏸' : '▶'; $('ttsPlay').classList.toggle('on', ttsOn); ttsBarLabel(); $('ttsSleepBtn').textContent = RP.ttsSleep ? `🌙 ${RP.ttsSleep} мин` : '🌙 Таймер'; }
 function ttsStatus() {
   if (!ttsList.length) return;
   const ch = ttsList[ttsI] || {}; const n = ch.sents?.length;
@@ -1782,7 +1808,7 @@ $('ttsBack').onclick = () => (ttsS > 0 ? ttsGo(ttsI, ttsS - 1) : ttsGo(ttsI - 1,
 $('ttsFwd').onclick = () => { const n = ttsList[ttsI]?.sents?.length || 1; ttsS + 1 < n ? ttsGo(ttsI, ttsS + 1) : ttsGo(ttsI + 1, 0); };
 $('tpToggle').onclick = () => { const open = $('ttspanel').classList.toggle('open'); $('tpToggle').textContent = open ? '▼' : '▲'; };
 $('ttsSet').onclick = $('ttsSet2').onclick = () => ttsSettings().catch(fail);
-$('ttsSleepBtn').onclick = () => sheetMenu('Таймер сна', [[0, 'Выключить'], [10, '10 минут'], [15, '15 минут'], [30, '30 минут'], [60, '1 час'], [90, '1,5 часа'], [120, '2 часа']].map(([v, n]) => ({ icon: v ? '⏾' : '✕', label: n, fn: () => {
+$('ttsSleepBtn').onclick = () => sheetMenu('Таймер сна', [[0, 'Выключить'], [10, '10 минут'], [15, '15 минут'], [30, '30 минут'], [60, '1 час'], [90, '1,5 часа'], [120, '2 часа']].map(([v, n]) => ({ icon: v ? '🌙' : '✕', label: n, fn: () => {
   RP.ttsSleep = v; saveRP(); clearTimeout(ttsSleepTimer);
   if (v && ttsOn) ttsSleepTimer = setTimeout(() => { toast('Таймер сна: чтение остановлено'); ttsPause(); }, v * 60000);
   ttsUpdate(); toast(v ? `Чтение остановится через ${n}` : 'Таймер сна выключен');
@@ -1792,26 +1818,54 @@ const setPitch = (v) => { RP.pitch = Math.min(2, Math.max(0.5, Math.round(v * 20
 $('ttsSlow').onclick = () => { setRate(RP.rate - 0.05); ttsSkip(0); };
 $('ttsFast').onclick = () => { setRate(RP.rate + 0.05); ttsSkip(0); };
 $('tpRate').oninput = (e) => setRate(+e.target.value); $('tpRate').onchange = () => ttsSkip(0);
+$('ttsReset').onclick = () => { setRate(1); setPitch(1.05); ttsSkip(0); toast('Скорость 1.00, тон 1.05'); };
 $('ttsPitchDown').onclick = () => { setPitch(RP.pitch - 0.05); ttsSkip(0); };
 $('ttsPitchUp').onclick = () => { setPitch(RP.pitch + 0.05); ttsSkip(0); };
 $('tpPitch').oninput = (e) => setPitch(+e.target.value); $('tpPitch').onchange = () => ttsSkip(0);
 // двойное касание — начать чтение с этого места
-function ttsPickAt(e) {
+async function ttsPickAt(e) {
   if (!ttsPanel || !ttsList.length) return false;
-  let i = -1;
-  if (doc.type === 'rich') { const el = e.target.closest?.(RB); if (el) { i = ttsList.findIndex((c) => c.el === el || c.el.contains(el) || el.contains(c.el)); } }
-  else if (doc.type === 'txt') { const ta = scroller(); const pos = ta.selectionStart || 0; i = ttsList.findIndex((c) => c.off + c.text.length >= pos); }
-  else if (doc.type === 'pdf') { const p = e.target.closest?.('.page'); if (p) i = [...$('content').querySelectorAll('.pdfpages .page')].indexOf(p); }
+  let i = -1, s = 0;
+  const x = e.clientX, y = e.clientY;
+  if (doc.type === 'rich') {
+    const el = document.elementFromPoint(x, y)?.closest?.(RB);
+    if (el) i = ttsList.findIndex((c) => c.el === el || c.el.contains(el) || el.contains(c.el));
+    if (i < 0) i = ttsList.findIndex((c) => { const r = c.el.getBoundingClientRect(); return r.bottom >= y - 4; }); // касание мимо текста — ближайший абзац
+    if (i < 0) return false;
+    const ch = ttsList[i];
+    const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null;
+    if (r && ch.el.contains(r.startContainer)) { const pre = document.createRange(); pre.setStart(ch.el, 0); pre.setEnd(r.startContainer, r.startOffset); const off = pre.toString().length; s = Math.max(0, splitSentences(ch.text).findIndex((q) => q.e > off)); }
+  } else if (doc.type === 'txt') {
+    await new Promise((r) => setTimeout(r, 60)); // курсор в тексте ставится после касания
+    const pos = scroller().selectionStart || 0; i = ttsList.findIndex((c) => c.off + c.text.length >= pos);
+    if (i >= 0) { const off = pos - ttsList[i].off; s = Math.max(0, splitSentences(ttsList[i].text).findIndex((q) => q.e > off)); }
+  } else if (doc.type === 'pdf') {
+    const pages = [...$('content').querySelectorAll('.pdfpages .page')];
+    i = pages.findIndex((p) => { const r = p.getBoundingClientRect(); return y >= r.top && y <= r.bottom; });
+    if (i < 0) return false;
+    const ch = ttsList[i]; const sents = await ttsLoad(ch);
+    if (ch.items?.length) { // строка под пальцем
+      const r = pages[i].getBoundingClientRect(); const fx = (x - r.left) / r.width, fy = (y - r.top) / r.height;
+      let best = null, bd = 1e9;
+      for (const it of ch.items) { if (!it.w) continue; const dy = fy < it.y ? it.y - fy : fy > it.y + it.h ? fy - it.y - it.h : 0; const dx = fx < it.x ? it.x - fx : fx > it.x + it.w ? fx - it.x - it.w : 0; const d = dy * 4 + dx; if (d < bd) { bd = d; best = it; } }
+      if (best) s = Math.max(0, sents.findIndex((q) => q.e > best.s));
+    }
+  }
   if (i < 0) return false;
   getSelection().removeAllRanges();
-  let s = 0; const ch = ttsList[i];
-  if (ch.el && document.caretRangeFromPoint) { // с предложения под пальцем
-    const r = document.caretRangeFromPoint(e.clientX, e.clientY);
-    if (r && ch.el.contains(r.startContainer)) { const pre = document.createRange(); pre.setStart(ch.el, 0); pre.setEnd(r.startContainer, r.startOffset); const off = pre.toString().length; s = Math.max(0, splitSentences(ch.text).findIndex((x) => x.e > off)); }
-  }
   ttsGo(i, s); if (!ttsOn) ttsPlay();
   return true;
 }
+// двойное касание пальцем (надёжнее, чем click на телефоне)
+let tapA = null;
+$('content').addEventListener('pointerup', (e) => {
+  if (!doc || !ttsPanel || e.button > 0) return;
+  if (e.target.closest('button,input,select,a')) return;
+  const now = Date.now();
+  if (tapA && now - tapA.t < 450 && Math.abs(e.clientX - tapA.x) < 45 && Math.abs(e.clientY - tapA.y) < 45 && Math.abs(scroller().scrollTop - tapA.st) < 10) { tapA = null; e.preventDefault(); ttsPickAt(e); }
+  else tapA = { t: now, x: e.clientX, y: e.clientY, st: scroller().scrollTop };
+}, true);
+$('content').addEventListener('dblclick', (e) => { if (ttsPanel) e.preventDefault(); }, true);
 
 // окно «Голос и чтение вслух» — как в @Voice Aloud Reader
 let ttsCfgLang = null;

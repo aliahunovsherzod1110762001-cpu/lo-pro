@@ -362,3 +362,10 @@ body.rtheme .tp-r input{accent-color:color-mix(in srgb,var(--rfg) 65%,var(--rbg)
 .pdf-host #render-box{position:static}
 .docx-wrapper.printing>section.docx{box-shadow:none!important;background-image:none!important}
 .docx-wrapper.printing .tts-cur{background:none!important;box-shadow:none!important}
+
+/* режим «Вслух»: двойное касание не выделяет слова и не увеличивает страницу */
+body.ttsmode #content{touch-action:pan-x pan-y pinch-zoom}
+body.ttsmode #content .docx-wrapper,body.ttsmode #content .pdfpages{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.pdfpages .page{position:relative}
+.tts-pdfhl{position:absolute;background:rgba(255,193,7,.38);border-radius:2px;pointer-events:none;mix-blend-mode:multiply}
+.tp-btns .tp-reset{flex:0 0 52px;font-size:20px}

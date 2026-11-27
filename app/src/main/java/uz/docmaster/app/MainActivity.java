@@ -80,6 +80,7 @@ public class MainActivity extends BridgeActivity {
                 }
                 result.put("path", out.getAbsolutePath());
                 result.put("name", name);
+                result.put("uri", src.toString());
             } catch (Exception e) {
                 result.put("error", String.valueOf(e.getMessage()));
             }

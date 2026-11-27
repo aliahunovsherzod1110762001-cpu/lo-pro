@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '2.1';
+const APP_VERSION = '2.2';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -150,7 +150,7 @@ $('zipInput').addEventListener('change', async (e) => {
   } catch (err) { fail(err); }
 });
 
-async function openFile(file) {
+async function openFile(file, opts = {}) {
   busy(true, 'Открываю файл…');
   if (doc) savePos();
   const d = await loadDoc(file);
@@ -158,6 +158,8 @@ async function openFile(file) {
   if (['epub', 'fb2'].includes(d.kind)) d.reflow = true; // книги — сразу в режиме чтения
   const m = await library.remember(file, { type: d.type, kind: d.kind, title: d.meta?.title || '', author: d.meta?.author || '' });
   if (m) { d.libId = m.id; d.savedPos = m.pos; d.bookmarks = m.bookmarks || []; }
+  d.srcUri = opts.uri || m?.srcUri || '';
+  if (opts.uri && m) library.update(m.id, { srcUri: opts.uri });
   d.ready = false; doc = d; busy(false); sel = { r: 0, c: 0 };
   try {
     await showViewer();
@@ -224,7 +226,7 @@ function sheetToRows(ws) {
 // ---------- экраны ----------
 function showHome() {
   const saving = doc ? savePos() : null;
-  stopAuto(); stopTts(); document.body.classList.remove('immersive');
+  stopAuto(); stopTts(); document.body.classList.remove('immersive'); closeToc(); $('tocBtn').classList.add('hidden'); $('openBtn').classList.add('hidden');
   $('readbar').classList.add('hidden'); $('content').className = ''; document.body.classList.remove('rtheme', 'rdark'); document.querySelector('meta[name=theme-color]')?.setAttribute('content', '#1f4fd1');
   document.documentElement.style.setProperty('--warm', 0); document.documentElement.style.setProperty('--dim', 0);
   Promise.resolve(saving).then(renderRecent);
@@ -237,7 +239,7 @@ function showHome() {
 let licLoaded = false;
 async function showAbout() {
   $('home').classList.add('hidden'); $('viewer').classList.add('hidden'); $('about').classList.remove('hidden');
-  $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden');
+  $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden'); $('tocBtn').classList.add('hidden'); $('openBtn').classList.add('hidden');
   $('title').textContent = 'О программе'; $('about').scrollTop = 0;
   let ver = APP_VERSION;
   if (isNative) { try { ver = (await (await import('@capacitor/app')).App.getInfo()).version || ver; } catch (e) { /* */ } }
@@ -263,6 +265,7 @@ $('aboutBtn').onclick = showAbout;
 $('backBtn').onclick = () => {
   if (!$('about').classList.contains('hidden') || !$('merge').classList.contains('hidden') || !$('history').classList.contains('hidden')) return showHome();
   if (dirty && !confirm('Есть несохранённые изменения. Выйти без сохранения?')) return;
+  if (!$('tocScreen').classList.contains('hidden')) return closeToc();
   if (document.body.classList.contains('immersive')) return document.body.classList.remove('immersive');
   if (doc) { savePos(); stopAuto(); stopTts(); }
   if (stack.length) { doc = stack.pop(); showViewer().then(() => { if (doc?.savedPos && isReadable()) restorePos(doc.savedPos); }); } else showHome();
@@ -278,6 +281,7 @@ function showViewer() {
   $('editBtn').classList.toggle('hidden', !canEdit);
   $('saveBtn').classList.toggle('hidden', doc.type === 'archive');
   $('convertBtn').textContent = doc.type === 'archive' ? '📦 Действия' : '🔄 Конвертировать';
+  $('tocBtn').classList.toggle('hidden', !isReadable()); $('openBtn').classList.remove('hidden');
   if ((doc.type === 'txt' || (doc.type === 'rich' && doc.reflow)) && RP.zoom) zoom = RP.zoom;
   return render();
 }
@@ -304,10 +308,22 @@ async function render() {
   $('findbar').classList.add('hidden');
   updateEditBtn();
   if (doc.type === 'txt') {
-    const ta = document.createElement('textarea'); ta.className = 'txt'; ta.value = doc.text;
+    if (!doc.parts || doc.partsLen !== doc.text.length) { doc.parts = txtParts(doc.text); doc.partsLen = doc.text.length; doc.part = Math.min(doc.part || 0, doc.parts.length - 1); }
+    if (doc.parts.length > 1) { // большой текст — по частям, чтобы не тормозил
+      const nav = document.createElement('div'); nav.className = 'partnav';
+      nav.innerHTML = `<button data-d="-1">◀</button><span></span><button data-d="1">▶</button>`;
+      nav.querySelectorAll('button').forEach((b) => (b.onclick = () => showPart(doc.part + +b.dataset.d, +b.dataset.d < 0 ? 'end' : 'top')));
+      c.appendChild(nav);
+    }
+    const ta = document.createElement('textarea'); ta.className = 'txt';
     ta.readOnly = !editing; ta.spellcheck = false;
-    ta.oninput = () => { doc.text = ta.value; dirty = true; };
-    c.appendChild(ta); if (editing) ta.focus();
+    ta.oninput = () => { // правка внутри части — переносим в весь текст
+      const pp = doc.parts[doc.part]; const d = ta.value.length - (pp.e - pp.s);
+      doc.text = doc.text.slice(0, pp.s) + ta.value + doc.text.slice(pp.e);
+      pp.e += d; for (let k = doc.part + 1; k < doc.parts.length; k++) { doc.parts[k].s += d; doc.parts[k].e += d; }
+      doc.partsLen = doc.text.length; dirty = true;
+    };
+    c.appendChild(ta); showPart(doc.part, 'keep'); if (editing) ta.focus();
   } else if (doc.type === 'rich') {
     if (doc.meta && (doc.meta.title || doc.meta.author)) {
       const n = document.createElement('div'); n.className = 'note book';
@@ -451,7 +467,7 @@ let mergeFiles = [];
 function showMerge() {
   doc = null; stack.length = 0;
   $('home').classList.add('hidden'); $('viewer').classList.add('hidden'); $('about').classList.add('hidden'); $('merge').classList.remove('hidden');
-  $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden');
+  $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden'); $('tocBtn').classList.add('hidden'); $('openBtn').classList.add('hidden');
   $('title').textContent = 'Несколько файлов';
   renderMerge();
 }
@@ -1417,7 +1433,7 @@ if (isNative) {
       busy(true, 'Открываю файл…');
       const blob = await (await fetch(Capacitor.convertFileSrc(f.path))).blob();
       stack.length = 0;
-      await openFile(new File([blob], f.name || 'Документ'));
+      await openFile(new File([blob], f.name || 'Документ'), { uri: f.uri });
     } catch (e) { fail(e); }
   };
   (async () => {
@@ -1463,6 +1479,8 @@ function applyReader() {
   c.style.setProperty('--rbg', th.bg); c.style.setProperty('--rfg', th.fg);
   c.style.setProperty('--rmar', RP.margin + 'px'); c.style.setProperty('--rff', RP.font || 'inherit'); c.style.setProperty('--rlh', RP.lh || 'normal');
   c.dataset.theme = RP.theme;
+  if (on && doc.type === 'rich' && doc.pages && doc.blockCount == null) doc.blockCount = readerBlocks().length;
+  c.classList.toggle('big', on && doc.type === 'rich' && doc.blockCount > 1500);
   const rs = document.documentElement.style; rs.setProperty('--rbg', th.bg); rs.setProperty('--rfg', th.fg);
   document.body.classList.toggle('rtheme', on && RP.theme !== 'white');
   document.body.classList.toggle('rdark', on && ['night', 'black'].includes(RP.theme));
@@ -1478,18 +1496,51 @@ function applyReader() {
 const RB = 'p,h1,h2,h3,h4,h5,h6,li,img,tr,blockquote';
 function readerBlocks() { return doc?.pages ? [...doc.pages.querySelectorAll('section.docx > article')].flatMap((a) => [...a.querySelectorAll(RB)]).filter((e) => (!e.closest('li') || e.tagName === 'LI') && (e.tagName === 'TR' || !e.closest('tr'))) : []; }
 function scroller() { return doc?.type === 'txt' ? $('content').querySelector('textarea.txt') : $('content'); }
+// ---------- большой текст по частям ----------
+const PART = 40000;
+function txtParts(text) {
+  const parts = []; let s0 = 0;
+  while (s0 < text.length) {
+    let e = Math.min(text.length, s0 + PART);
+    if (e < text.length) { const nl = text.lastIndexOf('\n', e); if (nl > s0 + PART * 0.6) e = nl + 1; }
+    if (text.length - e < PART * 0.25) e = text.length;
+    parts.push({ s: s0, e }); s0 = e;
+  }
+  return parts.length ? parts : [{ s: 0, e: 0 }];
+}
+function showPart(k, where = 'top') {
+  if (!doc?.parts) return;
+  k = Math.max(0, Math.min(doc.parts.length - 1, k));
+  const ta = $('content').querySelector('textarea.txt'); if (!ta) return;
+  const same = k === doc.part && ta.dataset.part === String(k);
+  doc.part = k; const p = doc.parts[k];
+  if (!same) { ta.value = doc.text.slice(p.s, p.e); ta.dataset.part = k; }
+  if (where === 'top') ta.scrollTop = 0; else if (where === 'end') ta.scrollTop = ta.scrollHeight;
+  const nav = $('content').querySelector('.partnav');
+  if (nav) { nav.querySelector('span').textContent = `Часть ${k + 1} из ${doc.parts.length}`; nav.querySelector('[data-d="-1"]').disabled = k === 0; nav.querySelector('[data-d="1"]').disabled = k === doc.parts.length - 1; }
+  trackPos();
+}
+function txtPart(off) { return Math.max(0, doc.parts.findIndex((p) => off < p.e || p.e === doc.text.length)); }
+function txtScrollTo(off, mode = 'start') { // глобальное место в тексте → нужная часть и прокрутка
+  const k = txtPart(off); if (k !== doc.part) showPart(k, 'keep');
+  const ta = scroller(), p = doc.parts[doc.part];
+  const y = ((off - p.s) / Math.max(1, p.e - p.s)) * ta.scrollHeight;
+  ta.scrollTop = mode === 'third' ? y - ta.clientHeight / 3 : y;
+}
 function getPos() {
   const sc = scroller(); if (!sc) return null;
   const max = Math.max(1, sc.scrollHeight - sc.clientHeight);
   const pos = { frac: Math.min(1, sc.scrollTop / max) };
   const top = sc.getBoundingClientRect().top + 4;
-  if (doc.type === 'rich') { const bl = readerBlocks(); const i = bl.findIndex((b) => b.getBoundingClientRect().bottom > top); if (i >= 0) { pos.idx = i; pos.text = (bl[i].innerText || '').trim().slice(0, 80); } }
+  if (doc.type === 'txt' && doc.parts) { const p = doc.parts[doc.part]; pos.off = Math.round(p.s + (sc.scrollTop / Math.max(1, sc.scrollHeight)) * (p.e - p.s)); pos.frac = Math.min(1, pos.off / Math.max(1, doc.text.length)); if (sc.scrollTop >= max - 2 && doc.part === doc.parts.length - 1) pos.frac = 1; }
+  if (doc.type === 'rich') { const bl = readerBlocks(); const i = bl.findIndex((b) => b.getBoundingClientRect().bottom > top); if (i >= 0) { pos.idx = i; pos.text = (bl[i].textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80); } }
   if (doc.type === 'pdf') { const pages = [...$('content').querySelectorAll('.pdfpages .page')]; const i = pages.findIndex((p) => p.getBoundingClientRect().bottom > top); if (i >= 0) { pos.page = i; const r = pages[i].getBoundingClientRect(); pos.pageOff = Math.max(0, (top - r.top) / r.height); } }
   return pos;
 }
 function restorePos(pos) {
   const sc = scroller(); if (!sc || !pos) return;
   if (doc.type === 'rich' && pos.idx != null) { const b = readerBlocks()[pos.idx]; if (b) { b.scrollIntoView({ block: 'start' }); return; } }
+  if (doc.type === 'txt' && doc.parts) { txtScrollTo(pos.off ?? Math.round((pos.frac || 0) * doc.text.length)); return; }
   if (doc.type === 'pdf' && pos.page != null) { const p = $('content').querySelectorAll('.pdfpages .page')[pos.page]; if (p) { sc.scrollTop += p.getBoundingClientRect().top - sc.getBoundingClientRect().top + (pos.pageOff || 0) * p.getBoundingClientRect().height; return; } }
   sc.scrollTop = (pos.frac || 0) * Math.max(0, sc.scrollHeight - sc.clientHeight);
 }
@@ -1504,15 +1555,26 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && doc
 function updateProgress() {
   if (!doc || !isReadable()) return;
   const sc = scroller(); if (!sc) return;
-  const f = Math.min(1, sc.scrollTop / Math.max(1, sc.scrollHeight - sc.clientHeight));
-  if (document.activeElement !== $('rProgress')) $('rProgress').value = Math.round(f * 1000);
+  let f = Math.min(1, sc.scrollTop / Math.max(1, sc.scrollHeight - sc.clientHeight));
   let label = Math.round(f * 100) + '%';
+  const scr = Math.max(1, sc.clientHeight - 48); // одна «страница» = один экран
+  if (doc.type === 'txt' && doc.parts) {
+    const pos = getPos(); f = pos.frac; const p = doc.parts[doc.part];
+    const cps = Math.max(200, (p.e - p.s) / Math.max(1, sc.scrollHeight / scr)); // знаков на экран
+    label = `${Math.min(Math.ceil(doc.text.length / cps), Math.floor(pos.off / cps) + 1)}/${Math.max(1, Math.ceil(doc.text.length / cps))}`;
+  } else if (doc.type === 'rich') label = `${Math.min(Math.ceil(sc.scrollHeight / scr), Math.floor(sc.scrollTop / scr) + 1)}/${Math.max(1, Math.ceil((sc.scrollHeight - sc.clientHeight) / scr) + 1)}`;
+  if (document.activeElement !== $('rProgress')) $('rProgress').value = Math.round(f * 1000);
   if (doc.type === 'pdf') { const mid = sc.getBoundingClientRect().top + sc.clientHeight / 2; const i = [...$('content').querySelectorAll('.pdfpages .page')].findIndex((p) => p.getBoundingClientRect().bottom > mid); if (i >= 0) label = `${i + 1}/${doc.pdf.numPages}`; }
   $('rPct').textContent = label;
 }
 $('content').addEventListener('scroll', () => { if (isReadable()) trackPos(); }, { passive: true });
 document.addEventListener('scroll', (e) => { if (e.target?.classList?.contains('txt')) trackPos(); }, { capture: true, passive: true });
-$('rProgress').addEventListener('input', (e) => { const sc = scroller(); if (sc) sc.scrollTop = (+e.target.value / 1000) * (sc.scrollHeight - sc.clientHeight); trackPos(); });
+$('rProgress').addEventListener('input', (e) => {
+  const sc = scroller(); if (!sc) return;
+  if (doc.type === 'txt' && doc.parts) txtScrollTo(Math.round((+e.target.value / 1000) * doc.text.length));
+  else sc.scrollTop = (+e.target.value / 1000) * (sc.scrollHeight - sc.clientHeight);
+  trackPos();
+});
 
 // ---------- касания: листание и полный экран ----------
 let lastTap = { t: 0, x: 0, y: 0 };
@@ -1521,8 +1583,9 @@ $('content').addEventListener('click', (e) => {
   if (!doc || !isBookMode() || e.target.closest('a,button,input,select,textarea:not([readonly])')) return;
   if (getSelection().toString()) return;
   const sc = scroller(), r = $('content').getBoundingClientRect(), x = (e.clientX - r.left) / r.width;
-  if (x < 0.28) sc.scrollBy({ top: -(sc.clientHeight - 48), behavior: 'smooth' });
-  else if (x > 0.72) sc.scrollBy({ top: sc.clientHeight - 48, behavior: 'smooth' });
+  const atEnd = sc.scrollTop >= sc.scrollHeight - sc.clientHeight - 2, atTop = sc.scrollTop <= 1;
+  if (x < 0.28) { if (atTop && doc.parts && doc.part > 0) showPart(doc.part - 1, 'end'); else sc.scrollBy({ top: -(sc.clientHeight - 48), behavior: 'smooth' }); }
+  else if (x > 0.72) { if (atEnd && doc.parts && doc.part < doc.parts.length - 1) showPart(doc.part + 1, 'top'); else sc.scrollBy({ top: sc.clientHeight - 48, behavior: 'smooth' }); }
   else document.body.classList.toggle('immersive');
 });
 
@@ -1548,14 +1611,20 @@ function readerSettings() {
 }
 
 // ---------- оглавление ----------
-async function readerToc() {
-  const items = [];
+// оглавление: главы книги, страницы PDF или части текста — на весь экран, как в @Voice
+async function tocItems() {
+  const items = []; // {label, lvl, at (число для сравнения с текущим местом), go}
   if (doc.type === 'rich' && doc.pages) {
+    const bl = readerBlocks(); const idx = new Map(bl.map((b, i) => [b, i]));
     for (const a of doc.pages.querySelectorAll('section.docx > article')) {
       for (const h of a.querySelectorAll('h1,h2,h3,p[class*="docx_heading"],p[class*="docx_title"]')) {
         const m = h.tagName[0] === 'H' ? +h.tagName[1] : /title/.test(h.className) ? 1 : +(h.className.match(/docx_heading(\d)/) || [0, 3])[1];
-        const t = h.innerText.trim(); if (t && m <= 3) items.push({ icon: ['', '📖', '▸', '·'][m] || '·', label: (' '.repeat(m - 1)) + t.slice(0, 90), fn: () => h.scrollIntoView({ block: 'start' }) });
+        const t = h.textContent.trim(); if (t && m <= 3) items.push({ label: t.slice(0, 120), lvl: m - 1, at: idx.get(h) ?? idx.get(h.closest(RB)) ?? 0, go: () => h.scrollIntoView({ block: 'start' }) });
       }
+    }
+    if (!items.length && bl.length) { // без глав — части по ~5%
+      const step = Math.max(1, Math.ceil(bl.length / 20));
+      for (let i = 0; i < bl.length; i += step) { const b = bl[i]; items.push({ label: `Часть ${items.length + 1}: ${(b.textContent || '').trim().slice(0, 70) || '…'}`, lvl: 0, at: i, go: () => b.scrollIntoView({ block: 'start' }) }); }
     }
   } else if (doc.type === 'pdf') {
     const ol = await doc.pdf.getOutline().catch(() => null);
@@ -1563,17 +1632,61 @@ async function readerToc() {
       for (const o of arr || []) {
         let page = null;
         try { const dest = typeof o.dest === 'string' ? await doc.pdf.getDestination(o.dest) : o.dest; if (dest) page = await doc.pdf.getPageIndex(dest[0]); } catch (e) { /* */ }
-        items.push({ icon: lvl ? '·' : '📖', label: ' '.repeat(lvl) + o.title, hint: page != null ? `стр. ${page + 1}` : '', fn: () => restorePos({ page }) });
+        items.push({ label: o.title, lvl, hint: page != null ? `стр. ${page + 1}` : '', at: page ?? 0, go: () => page != null && restorePos({ page }) });
         if (lvl < 2) await walk(o.items, lvl + 1);
       }
     };
     await walk(ol, 0);
+    if (!items.length) for (let i = 0; i < doc.pdf.numPages; i++) items.push({ label: `Страница ${i + 1}`, lvl: 0, at: i, go: () => restorePos({ page: i }) });
   } else if (doc.type === 'txt') {
-    doc.text.split('\n').forEach((l, i, all) => { if (/^\s*(глава|chapter|часть|part|пролог|эпилог|prologue|epilogue|bob|qism)(?=[\s.:\d]|$)/i.test(l) && l.trim().length < 80) items.push({ icon: '📖', label: l.trim(), fn: () => { const ta = scroller(); ta.scrollTop = (i / all.length) * ta.scrollHeight; } }); });
+    let off = 0;
+    for (const l of doc.text.split('\n')) {
+      const o = off; off += l.length + 1;
+      if (/^\s*(глава|chapter|часть|part|пролог|эпилог|prologue|epilogue|bob|qism)(?=[\s.:\d]|$)/i.test(l) && l.trim().length < 80) items.push({ label: l.trim(), lvl: 0, at: o, go: () => txtScrollTo(o) });
+    }
+    if (!items.length && doc.parts) doc.parts.forEach((p, k) => items.push({ label: `Часть ${k + 1}: ${doc.text.slice(p.s, p.s + 70).trim().replace(/\s+/g, ' ')}…`, lvl: 0, at: p.s, go: () => showPart(k, 'top') }));
   }
-  if (!items.length) return toast('В этом файле нет оглавления');
-  sheetMenu('Оглавление', items);
+  return items;
 }
+async function readerToc() {
+  const items = await tocItems();
+  if (!items.length) return toast('В этом файле нет оглавления');
+  const pos = getPos() || {};
+  const cur = doc.type === 'pdf' ? (pos.page ?? 0) : doc.type === 'txt' ? (pos.off ?? 0) : (pos.idx ?? 0);
+  let active = 0; items.forEach((it, i) => { if (it.at <= cur) active = i; });
+  const scr = $('tocScreen'); const list = $('tocList'); list.innerHTML = '';
+  $('tocTitle').textContent = doc.meta?.title || doc.base;
+  items.forEach((it, i) => {
+    const b = document.createElement('button'); b.className = 'toc-row' + (i === active ? ' on' : ''); b.style.paddingLeft = 16 + it.lvl * 18 + 'px';
+    b.innerHTML = `<span>${esc(it.label)}</span>${it.hint ? `<small>${esc(it.hint)}</small>` : ''}`;
+    b.onclick = () => { closeToc(); it.go(); trackPos(); };
+    list.appendChild(b);
+  });
+  scr.classList.remove('hidden');
+  list.children[active]?.scrollIntoView({ block: 'center' });
+}
+function closeToc() { $('tocScreen').classList.add('hidden'); }
+$('tocClose').onclick = closeToc;
+$('tocBtn').onclick = () => readerToc().catch(fail);
+
+// ---------- «Открыть»: выбор файла в той же папке, откуда взят текущий ----------
+const FileSaverP = isNative ? registerPlugin('FileSaver') : null;
+async function pickAndOpen(initialUri) {
+  if (!FileSaverP) return $('fileInput').click();
+  if (dirty && doc && !confirm('Есть несохранённые изменения. Открыть другой файл без сохранения?')) return;
+  try {
+    const r = await FileSaverP.pickFile({ initialUri: initialUri || localStorage.getItem('lopro.lastUri') || '' });
+    if (!r || r.cancelled || !r.path) return;
+    busy(true, 'Открываю файл…');
+    const blob = await (await fetch(Capacitor.convertFileSrc(r.path))).blob();
+    try { localStorage.setItem('lopro.lastUri', r.uri || ''); } catch (e) { /* */ }
+    if (doc) { savePos(); stopAuto(); stopTts(); }
+    stack.length = 0;
+    await openFile(new File([blob], r.name || 'Документ'), { uri: r.uri });
+  } catch (e) { fail(e); }
+}
+$('openBtn').onclick = () => pickAndOpen(doc?.srcUri);
+if (isNative) document.querySelector('label.big-btn:has(#fileInput)')?.addEventListener('click', (e) => { e.preventDefault(); pickAndOpen(); });
 
 // ---------- закладки ----------
 async function readerBookmarks(delMode) {
@@ -1599,7 +1712,7 @@ function autoStep(t) {
   const sc = scroller(); if (!sc || !autoRAF) return;
   const dt = autoLast ? (t - autoLast) / 1000 : 0; autoLast = t;
   autoAcc += RP.speed * dt; const px = Math.floor(autoAcc); if (px >= 1) { sc.scrollTop += px; autoAcc -= px; }
-  if (sc.scrollTop >= sc.scrollHeight - sc.clientHeight - 1) return stopAuto();
+  if (sc.scrollTop >= sc.scrollHeight - sc.clientHeight - 1) { if (doc.type === 'txt' && doc.parts && doc.part < doc.parts.length - 1) showPart(doc.part + 1, 'top'); else return stopAuto(); }
   autoRAF = requestAnimationFrame(autoStep);
 }
 function startAuto() { stopTts(); autoLast = 0; autoAcc = 0; autoRAF = requestAnimationFrame(autoStep); $('autobar').classList.remove('hidden'); $('autoSpeed').textContent = RP.speed; }
@@ -1681,7 +1794,7 @@ function splitSentences(text) {
 function ttsStartIndex() { // первый абзац на экране
   const top = scroller().getBoundingClientRect().top + 4;
   if (doc.type === 'rich') { const i = ttsList.findIndex((c) => c.el.getBoundingClientRect().bottom > top); return Math.max(0, i); }
-  if (doc.type === 'txt') { const ta = scroller(); const pos = Math.floor((ta.scrollTop / Math.max(1, ta.scrollHeight)) * doc.text.length); const i = ttsList.findIndex((c) => c.off + c.text.length >= pos); return Math.max(0, i); }
+  if (doc.type === 'txt') { const pos = getPos()?.off || 0; const i = ttsList.findIndex((c) => c.off + c.text.length >= pos); return Math.max(0, i); }
   if (doc.type === 'pdf') return Math.max(0, getPos()?.page || 0);
   return 0;
 }
@@ -1707,8 +1820,9 @@ function ttsHighlight(ch, sent) {
     const rb = ch.el.getBoundingClientRect(), cb = scroller().getBoundingClientRect();
     if (rb.top < cb.top || rb.top > cb.bottom - 80) ch.el.scrollIntoView({ block: 'center', behavior: 'smooth' });
   } else if (ch.off != null) {
-    const ta = scroller(); const y = ((ch.off + (sent?.s || 0)) / Math.max(1, doc.text.length)) * ta.scrollHeight - ta.clientHeight / 3;
-    if (Math.abs(ta.scrollTop - y) > ta.clientHeight / 3) ta.scrollTop = y;
+    const g = ch.off + (sent?.s || 0); const cur = getPos()?.off ?? -1e9; const ta = scroller();
+    const vis = ((ta.clientHeight / Math.max(1, ta.scrollHeight)) * (doc.parts ? doc.parts[doc.part].e - doc.parts[doc.part].s : doc.text.length));
+    if (txtPart(g) !== doc.part || g < cur || g > cur + vis * 0.7) txtScrollTo(g, 'third');
   } else if (ch.page) {
     const p = $('content').querySelectorAll('.pdfpages .page')[ch.page - 1]; const cb = scroller().getBoundingClientRect();
     document.querySelectorAll('.tts-pdfhl').forEach((x) => x.remove());
@@ -1837,7 +1951,7 @@ async function ttsPickAt(e) {
     if (r && ch.el.contains(r.startContainer)) { const pre = document.createRange(); pre.setStart(ch.el, 0); pre.setEnd(r.startContainer, r.startOffset); const off = pre.toString().length; s = Math.max(0, splitSentences(ch.text).findIndex((q) => q.e > off)); }
   } else if (doc.type === 'txt') {
     await new Promise((r) => setTimeout(r, 60)); // курсор в тексте ставится после касания
-    const pos = scroller().selectionStart || 0; i = ttsList.findIndex((c) => c.off + c.text.length >= pos);
+    const pos = (doc.parts ? doc.parts[doc.part].s : 0) + (scroller().selectionStart || 0); i = ttsList.findIndex((c) => c.off + c.text.length >= pos);
     if (i >= 0) { const off = pos - ttsList[i].off; s = Math.max(0, splitSentences(ttsList[i].text).findIndex((q) => q.e > off)); }
   } else if (doc.type === 'pdf') {
     const pages = [...$('content').querySelectorAll('.pdfpages .page')];
@@ -1972,7 +2086,7 @@ async function renderHistory(all) {
 }
 function showHistory() {
   $('home').classList.add('hidden'); $('viewer').classList.add('hidden'); $('about').classList.add('hidden'); $('merge').classList.add('hidden');
-  $('history').classList.remove('hidden'); $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden');
+  $('history').classList.remove('hidden'); $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden'); $('tocBtn').classList.add('hidden'); $('openBtn').classList.add('hidden');
   $('title').textContent = 'История'; renderHistory();
 }
 $('historyBtn').onclick = showHistory;

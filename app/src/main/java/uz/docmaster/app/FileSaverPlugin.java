@@ -62,6 +62,58 @@ public class FileSaverPlugin extends Plugin {
         }).start();
     }
 
+    /**
+     * «Открыть»: системный выбор файла, открывается в папке прошлого файла (initialUri).
+     * Файл копируется во временную папку приложения; возвращаются путь, имя и адрес источника.
+     */
+    @PluginMethod
+    public void pickFile(PluginCall call) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        String init = call.getString("initialUri", "");
+        if (init != null && !init.isEmpty() && android.os.Build.VERSION.SDK_INT >= 26) {
+            try { i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.parse(init)); } catch (Exception ignored) {}
+        }
+        startActivityForResult(call, i, "onPick");
+    }
+
+    @ActivityCallback
+    private void onPick(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            JSObject r = new JSObject(); r.put("cancelled", true); call.resolve(r); return;
+        }
+        final Uri src = result.getData().getData();
+        try { getContext().getContentResolver().takePersistableUriPermission(src, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
+        new Thread(() -> {
+            try {
+                ContentResolver cr = getContext().getContentResolver();
+                String name = null;
+                try (android.database.Cursor c = cr.query(src, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (c != null && c.moveToFirst()) name = c.getString(0);
+                } catch (Exception ignored) {}
+                if (name == null || name.isEmpty()) name = src.getLastPathSegment();
+                if (name == null || name.isEmpty()) name = "Документ";
+                name = name.replaceAll("[\\\\/:*?\"<>|]", "_");
+                File dir = new File(getContext().getCacheDir(), "picked");
+                if (dir.exists()) { File[] old = dir.listFiles(); if (old != null) for (File f : old) f.delete(); } else dir.mkdirs();
+                File out = new File(dir, name);
+                try (InputStream in = cr.openInputStream(src); OutputStream os = new java.io.FileOutputStream(out)) {
+                    if (in == null) throw new Exception("Не удалось прочитать файл");
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                }
+                JSObject r = new JSObject();
+                r.put("path", out.getAbsolutePath()); r.put("name", name); r.put("uri", src.toString());
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject("Не удалось открыть файл: " + e.getMessage());
+            }
+        }).start();
+    }
+
     /** Несколько файлов: пользователь выбирает папку, все файлы сохраняются в неё. */
     @PluginMethod
     public void saveToFolder(PluginCall call) {

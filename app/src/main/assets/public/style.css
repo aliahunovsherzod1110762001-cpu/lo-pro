@@ -414,3 +414,22 @@ body.rtheme #ttsCfg,body.rtheme #cfgTabs{background:var(--rbg);color:var(--rfg)}
 body.rtheme #cfgTabs button{color:color-mix(in srgb,var(--rfg) 60%,var(--rbg))}
 body.rtheme #cfgTabs button.on{color:var(--rfg);border-bottom-color:var(--rfg)}
 body.rtheme .cfg-num{color:var(--rfg)}
+
+/* ---------- встроенный проводник ---------- */
+#fbScreen{position:fixed;inset:0;z-index:62;background:#fafafa;display:flex;flex-direction:column}
+.fb-head{gap:2px}
+.fb-title{flex:1;font-size:19px;font-weight:600;min-width:0}
+.fb-head .icon-btn{font-size:21px;width:42px}
+.fb-head .icon-btn:disabled{opacity:.35}
+#fbQuick{display:flex;gap:6px;overflow-x:auto;padding:8px 10px;background:#fff;border-bottom:1px solid #e3e3e3;flex-shrink:0}
+#fbQuick button{flex:0 0 auto;border:1px solid var(--line);background:#f4f6fa;border-radius:16px;padding:6px 12px;font-size:14px;color:var(--text)}
+#fbWhere{padding:8px 14px;font-size:14px;color:#777;word-break:break-all;flex-shrink:0}
+#fbList{flex:1;overflow:auto;padding:0 10px calc(14px + env(safe-area-inset-bottom))}
+.fb-row{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:0;border-bottom:1px solid #e6e6e6;background:none;padding:12px 6px;color:#333}
+.fb-row .ic{font-size:30px;flex-shrink:0}
+.fb-row .fn{display:flex;flex-direction:column;min-width:0;gap:3px}
+.fb-row b{font-weight:500;font-size:16px;word-break:break-word}
+.fb-row small{color:#888;font-size:13px}
+.fb-row.on{background:#c2f5f6}
+.fb-row:active{background:#e8eef9}
+.fb-empty{padding:30px;text-align:center;color:#999}

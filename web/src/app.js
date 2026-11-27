@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '2.3';
+const APP_VERSION = '2.4';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -158,8 +158,9 @@ async function openFile(file, opts = {}) {
   if (['epub', 'fb2'].includes(d.kind)) d.reflow = true; // книги — сразу в режиме чтения
   const m = await library.remember(file, { type: d.type, kind: d.kind, title: d.meta?.title || '', author: d.meta?.author || '' });
   if (m) { d.libId = m.id; d.savedPos = m.pos; d.bookmarks = m.bookmarks || []; }
-  d.srcUri = opts.uri || m?.srcUri || '';
-  if (opts.uri && m) library.update(m.id, { srcUri: opts.uri });
+  d.srcUri = opts.uri || m?.srcUri || ''; d.srcPath = opts.path || m?.srcPath || '';
+  if (m && (opts.uri || opts.path)) library.update(m.id, { ...(opts.uri ? { srcUri: opts.uri } : {}), ...(opts.path ? { srcPath: opts.path } : {}) });
+  if (!d.srcPath && d.srcUri && FB) FB.pathFromUri({ uri: d.srcUri }).then((r) => { if (r?.path) { d.srcPath = r.path; if (m) library.update(m.id, { srcPath: r.path }); } }).catch(() => {});
   d.ready = false; doc = d; busy(false); sel = { r: 0, c: 0 };
   try {
     await showViewer();
@@ -265,6 +266,7 @@ $('aboutBtn').onclick = showAbout;
 $('backBtn').onclick = () => {
   if (!$('about').classList.contains('hidden') || !$('merge').classList.contains('hidden') || !$('history').classList.contains('hidden')) return showHome();
   if (dirty && !confirm('Есть несохранённые изменения. Выйти без сохранения?')) return;
+  if (!$('fbScreen').classList.contains('hidden')) { if (fbPath && fbPath !== fbRoot) return fbShow(dirOfPath(fbPath)); return closeBrowser(); }
   if (!$('ttsCfg').classList.contains('hidden')) return closeTtsCfg();
   if (!$('tocScreen').classList.contains('hidden')) return closeToc();
   if (document.body.classList.contains('immersive')) return document.body.classList.remove('immersive');
@@ -1702,8 +1704,74 @@ async function pickAndOpen(initialUri) {
     await openFile(new File([blob], r.name || 'Документ'), { uri: r.uri });
   } catch (e) { fail(e); }
 }
-$('openBtn').onclick = () => pickAndOpen(doc?.srcUri);
-if (isNative) document.querySelector('label.big-btn:has(#fileInput)')?.addEventListener('click', (e) => { e.preventDefault(); pickAndOpen(); });
+// ---------- встроенный проводник (как в @Voice): папки телефона, файл открывается прямо оттуда ----------
+const FB = isNative ? registerPlugin('FileBrowser') : null;
+let fbPath = '', fbRoot = '/storage/emulated/0', fbSort = localStorage.getItem('lopro.fbSort') || 'name';
+const dirOfPath = (p) => (p && p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+async function fbAccess(ask) {
+  const r = await FB.hasAccess(); fbRoot = r.root || fbRoot; if (r.granted || !ask) return r.granted;
+  const ok = await new Promise((res) => sheetMenu('Нужен доступ к файлам', [
+    { icon: '📂', label: 'Разрешить доступ к файлам', hint: 'чтобы открывать книги и документы прямо из папок телефона', fn: () => res(true) },
+    { icon: '✕', label: 'Не сейчас', hint: 'будет системный выбор файла', fn: () => res(false) },
+  ]));
+  if (!ok) return false;
+  toast('Включите «Lo Pro Документ» в списке и вернитесь назад');
+  const g = await FB.requestAccess().catch(() => ({ granted: false }));
+  return !!g.granted || (await FB.hasAccess()).granted;
+}
+async function openBrowser(startDir) {
+  if (!FB) return $('fileInput').click();
+  if (!(await fbAccess(true))) return pickAndOpen(doc?.srcUri);
+  $('fbScreen').classList.remove('hidden');
+  await fbShow(startDir || localStorage.getItem('lopro.lastDir') || fbRoot + '/Download');
+}
+async function fbShow(path) {
+  let r;
+  try { r = await FB.list({ path }); } catch (e) { if (path !== fbRoot) return fbShow(fbRoot); return toast('Не удалось открыть папку: ' + e.message); }
+  fbPath = r.path; $('fbWhere').textContent = 'Место: ' + r.path; $('fbUp').disabled = !r.parent || r.path === fbRoot;
+  const known = (n) => !!EXT[extOf(n)];
+  const items = r.items.filter((x) => x.dir || known(x.name));
+  items.sort((a, b) => (b.dir - a.dir) || (fbSort === 'date' ? b.time - a.time : a.name.localeCompare(b.name, 'ru', { numeric: true })));
+  const list = $('fbList'); list.innerHTML = items.length ? '' : '<div class="fb-empty">Здесь нет документов и книг</div>';
+  const cur = doc?.srcPath || '';
+  for (const it of items) {
+    const b = document.createElement('button'); const full = r.path + '/' + it.name;
+    b.className = 'fb-row' + (full === cur ? ' on' : '');
+    b.innerHTML = `<span class="ic">${it.dir ? '📁' : ICON[(EXT[extOf(it.name)] || [])[0]] || '📄'}</span><span class="fn"><b>${esc(it.name)}</b>${it.dir ? '' : `<small>${fmtSize(it.size)}  ·  ${new Date(it.time).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' })}  ${new Date(it.time).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</small>`}</span>`;
+    b.onclick = () => (it.dir ? fbShow(full) : fbOpen(full, it.name));
+    list.appendChild(b);
+  }
+  list.scrollTop = 0; list.querySelector('.on')?.scrollIntoView({ block: 'center' });
+}
+async function fbOpen(path, name) {
+  if (dirty && doc && !confirm('Есть несохранённые изменения. Открыть другой файл без сохранения?')) return;
+  try {
+    busy(true, 'Открываю файл…');
+    const blob = await (await fetch(Capacitor.convertFileSrc(path).replace(/#/g, '%23').replace(/\?/g, '%3F'))).blob();
+    try { localStorage.setItem('lopro.lastDir', dirOfPath(path)); } catch (e) { /* */ }
+    $('fbScreen').classList.add('hidden');
+    if (doc) { savePos(); stopAuto(); stopTts(); }
+    stack.length = 0;
+    await openFile(new File([blob], name), { path });
+  } catch (e) { fail(e); }
+}
+function closeBrowser() { $('fbScreen').classList.add('hidden'); }
+$('fbClose').onclick = closeBrowser;
+$('fbUp').onclick = () => fbShow(dirOfPath(fbPath) || fbRoot);
+$('fbHome').onclick = () => fbShow(fbRoot);
+$('fbSys').onclick = () => { closeBrowser(); pickAndOpen(doc?.srcUri); };
+$('fbSortBtn').onclick = () => { fbSort = fbSort === 'name' ? 'date' : 'name'; localStorage.setItem('lopro.fbSort', fbSort); toast(fbSort === 'name' ? 'По имени' : 'Сначала новые'); fbShow(fbPath); };
+document.querySelectorAll('#fbQuick [data-p]').forEach((b) => (b.onclick = () => fbShow(fbRoot + '/' + b.dataset.p)));
+$('openBtn').onclick = async () => {
+  let dir = dirOfPath(doc?.srcPath);
+  if (!dir && doc?.srcUri && FB) { try { const r = await FB.pathFromUri({ uri: doc.srcUri }); if (r?.path) { doc.srcPath = r.path; dir = dirOfPath(r.path); } } catch (e) { /* */ } }
+  openBrowser(dir);
+};
+if (isNative) document.querySelector('label.big-btn:has(#fileInput)')?.addEventListener('click', (e) => { e.preventDefault(); openBrowser(); });
+// первый запуск: спросить доступ к файлам
+if (FB && !localStorage.getItem('lopro.askedFiles')) setTimeout(async () => {
+  try { localStorage.setItem('lopro.askedFiles', '1'); if (!(await FB.hasAccess()).granted) await fbAccess(true); } catch (e) { /* */ }
+}, 1200);
 
 // ---------- закладки ----------
 async function readerBookmarks(delMode) {

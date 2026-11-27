@@ -46,11 +46,11 @@
   <div class="about-head">
     <div class="logo">📄</div>
     <h1>Lo Pro Документ</h1>
-    <div class="ver" id="aboutVer">Версия 2.3</div>
+    <div class="ver" id="aboutVer">Версия 2.4</div>
   </div>
   <div class="about-card">
     <div class="row"><span>Разработчик</span><b>Lo Pro</b></div>
-    <div class="row"><span>Версия</span><b id="aboutVer2">2.3</b></div>
+    <div class="row"><span>Версия</span><b id="aboutVer2">2.4</b></div>
     <div class="row"><span>Платформа</span><b>Android</b></div>
   </div>
   <div class="about-card text">
@@ -63,6 +63,20 @@
   <div id="licList" class="about-card list"><div class="muted" style="padding:12px">Загрузка…</div></div>
   <p class="about-sub">Распаковка RAR основана на исходном коде UnRAR © Alexander L. Roshal. Код UnRAR не может использоваться для создания архиватора, совместимого с RAR (WinRAR), и для воссоздания алгоритма сжатия RAR. Приложение только распаковывает RAR-архивы.</p>
 </main>
+
+<div id="fbScreen" class="hidden">
+  <div class="toc-head fb-head">
+    <button id="fbClose" class="icon-btn" aria-label="Закрыть">&#8592;</button>
+    <div class="fb-title">Открыть файл</div>
+    <button id="fbHome" class="icon-btn" title="Память телефона">🏠</button>
+    <button id="fbUp" class="icon-btn" title="Папка выше">⬆</button>
+    <button id="fbSortBtn" class="icon-btn" title="Сортировка">⇅</button>
+    <button id="fbSys" class="icon-btn" title="Системный выбор файла (облако, SD-карта)">☁</button>
+  </div>
+  <div id="fbQuick"><button data-p="Download">⬇ Загрузки</button><button data-p="Documents">📄 Документы</button><button data-p="Download/Telegram">✈ Telegram</button><button data-p="Books">📚 Books</button></div>
+  <div id="fbWhere"></div>
+  <div id="fbList"></div>
+</div>
 
 <div id="ttsCfg" class="hidden">
   <div class="toc-head"><button id="cfgClose" class="icon-btn" aria-label="Назад">&#8592;</button><div>Чтение вслух — настройки</div></div>

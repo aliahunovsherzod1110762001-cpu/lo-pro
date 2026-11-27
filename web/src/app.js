@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '2.4';
+const APP_VERSION = '2.5';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -1832,12 +1832,30 @@ function detectLang(t) {
   if (/\b(va|bilan|uchun|emas|ham|bu|bo['ʻ‘’]lib|qilib)\b/i.test(t) && /(o['ʻ‘’]|g['ʻ‘’]|q)/i.test(t)) return 'uz';
   return 'en';
 }
+// «Произношение»: обычные строки «слово = как читать» и регулярные выражения «/шаблон/флаги = замена» ($1 или \1)
+let dictCache = { src: null, rules: [] };
+function parseDict(src) {
+  const rules = [];
+  (src || '').split('\n').forEach((line, n) => {
+    if (!line.trim() || /^\s*(#|\/\/)/.test(line)) return; // пустые строки и комментарии
+    const rx = line.match(/^\s*\/(.+)\/([a-z]*)\s*=\s?(.*?)\s*$/);
+    if (rx) {
+      try {
+        const flags = [...new Set((rx[2] + 'gu').split(''))].join('');
+        const re = new RegExp(rx[1], flags);
+        if (re.test('')) { rules.push({ line: n + 1, err: 'шаблон находит пустую строку' }); return; }
+        rules.push({ re, rep: rx[3].replace(/\\(\d)/g, '$$$1'), line: n + 1 });
+      } catch (e) { rules.push({ line: n + 1, err: e.message.replace(/^Invalid regular expression: /, '') }); }
+      return;
+    }
+    const m = line.match(/^\s*(.+?)\s*=\s*(.*?)\s*$/); if (!m || !m[1]) { rules.push({ line: n + 1, err: 'нет знака «=»' }); return; }
+    rules.push({ re: new RegExp(`(?<![\\p{L}\\d])${m[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\d])`, 'giu'), rep: m[2].replace(/\$/g, '$$$$'), line: n + 1 });
+  });
+  return rules;
+}
 function applyDict(t) {
-  for (const line of (RP.ttsDict || '').split('\n')) {
-    const m = line.match(/^\s*(.+?)\s*=\s*(.*?)\s*$/); if (!m || !m[1]) continue;
-    const re = new RegExp(`(?<![\\p{L}\\d])${m[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\d])`, 'giu');
-    t = t.replace(re, m[2]);
-  }
+  if (dictCache.src !== RP.ttsDict) dictCache = { src: RP.ttsDict, rules: parseDict(RP.ttsDict) };
+  for (const r of dictCache.rules) if (r.re) { r.re.lastIndex = 0; try { t = t.replace(r.re, r.rep); } catch (e) { /* */ } }
   return t;
 }
 async function speak(text) {
@@ -2259,11 +2277,27 @@ function closeTtsCfg() { $('ttsCfg').classList.add('hidden'); }
 $('cfgClose').onclick = closeTtsCfg;
 function ttsDictEditor() {
   const box = $('cfgBody');
-  box.innerHTML = `<p class="about-sub" style="margin:4px 4px 8px">Каждая строка: <b>как написано = как читать</b>. Например:<br>ООО = о-о-о<br>т.е. = то есть<br>Lo Pro = ло про</p>
-    <textarea id="tsDictText" class="ts-dict" placeholder="слово = произношение">${esc(RP.ttsDict || '')}</textarea>
-    <div class="ts-btns"><button id="tsDictSave">💾 Сохранить</button><button id="tsDictBack">← Назад к голосу</button></div>`;
-  $('tsDictSave').onclick = () => { RP.ttsDict = $('tsDictText').value; saveRP(); toast('Произношение сохранено'); ttsSkip(0); };
+  box.innerHTML = `<div class="dict-help">Каждая строка — одно правило: <b>как написано = как читать</b>
+    <pre>ООО = о-о-о
+т.е. = то есть
+Lo Pro = ло про</pre>
+    <b>Регулярные выражения</b> (для опытных): шаблон между косыми чертами, в замене <code>$1</code> или <code>\\1</code> — найденная часть.
+    <pre>/([а-яА-ЯёЁa-zA-Z]{2,})\\./ = $1 .</pre>
+    — пробел перед точкой после слов из 2 и более букв: голос не путает их с сокращениями, а «г.», «т.» и инициалы не трогает.
+    Строки, начинающиеся с <code>#</code>, — комментарии.</div>
+    <textarea id="tsDictText" class="ts-dict" spellcheck="false" placeholder="слово = произношение">${esc(RP.ttsDict || '')}</textarea>
+    <div class="dict-test"><input id="tsDictSample" class="text-input" placeholder="Проверить на тексте: Он вышел в пол. Ул. Ленина, г. Ташкент."><button id="tsDictTry">Проверить</button></div>
+    <div id="tsDictOut" class="dict-out"></div>
+    <div class="ts-btns"><button id="tsDictSave">💾 Сохранить</button><button id="tsDictListen">▶ Послушать пример</button><button id="tsDictBack">← Назад к голосу</button></div>`;
+  const check = () => { const errs = parseDict($('tsDictText').value).filter((r) => r.err); $('tsDictOut').innerHTML = errs.length ? errs.map((r) => `⚠️ Строка ${r.line}: ${esc(r.err)}`).join('<br>') : ''; return errs; };
+  const sample = () => $('tsDictSample').value || $('tsDictSample').placeholder.replace(/^Проверить на тексте: /, '');
+  const tryIt = () => { const keep = RP.ttsDict; RP.ttsDict = $('tsDictText').value; const out = applyDict(sample()); RP.ttsDict = keep; if (!check().length) $('tsDictOut').innerHTML = `Будет прочитано: <b>${esc(out)}</b>`; return out; };
+  $('tsDictText').oninput = () => check();
+  $('tsDictTry').onclick = tryIt;
+  $('tsDictSave').onclick = () => { const e = check(); RP.ttsDict = $('tsDictText').value; saveRP(); toast(e.length ? `Сохранено, но в ${e.length} строк(ах) ошибка — они пропускаются` : 'Произношение сохранено'); ttsSkip(0); };
+  $('tsDictListen').onclick = async () => { const out = tryIt(); try { if (ttsOn) ttsPause(); await haltSpeech(); const keep = RP.ttsDict; RP.ttsDict = ''; try { await speak(out); } finally { RP.ttsDict = keep; } } catch (e) { toast(e.message); } };
   $('tsDictBack').onclick = () => { RP.ttsDict = $('tsDictText').value; saveRP(); ttsSettings('voice').catch(fail); };
+  check();
 }
 
 $('rToc').onclick = () => readerToc().catch(fail);

@@ -433,3 +433,12 @@ body.rtheme .cfg-num{color:var(--rfg)}
 .fb-row.on{background:#c2f5f6}
 .fb-row:active{background:#e8eef9}
 .fb-empty{padding:30px;text-align:center;color:#999}
+
+.dict-help{font-size:13px;color:#555;line-height:1.45;margin:6px 2px 8px}
+.dict-help pre{background:#f1f3f7;border-radius:8px;padding:6px 10px;margin:4px 0 8px;font-size:13px;white-space:pre-wrap}
+.dict-help code{background:#f1f3f7;border-radius:4px;padding:0 4px}
+.dict-test{display:flex;gap:6px;margin-top:8px}
+.dict-test input{flex:1;min-width:0}
+.dict-test button{border:1px solid var(--line);border-radius:10px;background:#f3f5f9;padding:0 12px;font-weight:600}
+.dict-out{font-size:14px;margin:8px 2px;min-height:18px;color:#333}
+body.rtheme .dict-help,body.rtheme .dict-out{color:var(--rfg)} body.rtheme .dict-help pre,body.rtheme .dict-help code{background:var(--bline)}

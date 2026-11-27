@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '2.6';
+const APP_VERSION = '2.6.1';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -157,7 +157,7 @@ async function openFile(file, opts = {}) {
   if (d.type === 'xlsx') activeSheet = 0;
   if (['epub', 'fb2'].includes(d.kind)) d.reflow = true; // книги — сразу в режиме чтения
   const m = await library.remember(file, { type: d.type, kind: d.kind, title: d.meta?.title || '', author: d.meta?.author || '' });
-  tl('remember'); if (m) { d.libId = m.id; d.savedPos = m.pos; d.bookmarks = m.bookmarks || []; }
+  tl('remember'); if (m) { d.libId = m.id; d.savedPos = m.pos; d.bookmarks = m.bookmarks || []; if (d.type === 'rich' && typeof m.reflow === 'boolean') d.reflow = m.reflow; } // режим чтения запоминается для каждого файла
   d.srcUri = opts.uri || m?.srcUri || ''; d.srcPath = opts.path || m?.srcPath || '';
   if (m && (opts.uri || opts.path)) library.update(m.id, { ...(opts.uri ? { srcUri: opts.uri } : {}), ...(opts.path ? { srcPath: opts.path } : {}) });
   if (!d.srcPath && d.srcUri && FB) FB.pathFromUri({ uri: d.srcUri }).then((r) => { if (r?.path) { d.srcPath = r.path; if (m) library.update(m.id, { srcPath: r.path }); } }).catch(() => {});
@@ -286,6 +286,7 @@ function showViewer() {
   $('convertBtn').textContent = doc.type === 'archive' ? '📦 Действия' : '🔄 Конвертировать';
   $('tocBtn').classList.toggle('hidden', !isReadable()); $('openBtn').classList.remove('hidden');
   if ((doc.type === 'txt' || (doc.type === 'rich' && doc.reflow)) && RP.zoom) zoom = RP.zoom;
+  $('wReflow')?.classList.toggle('on', !!doc.reflow);
   return render();
 }
 function setEditing(on) {
@@ -935,7 +936,7 @@ const W = {
   reflow() {
     if (!doc?.pages) return; doc.reflow = !doc.reflow; doc.pages.classList.toggle('reflow', doc.reflow);
     zoom = 1; if (!doc.reflow) { const c = $('content'), sec = doc.pages.querySelector('section.docx'); const fit = (c.clientWidth - 16) / (sec.offsetWidth + 16); if (fit < 1) zoom = Math.max(ZMIN, Math.floor(fit * 100) / 100); }
-    applyZoom(); applyReader(); $('wReflow').classList.toggle('on', doc.reflow); toast(doc.reflow ? 'Режим чтения: текст по ширине экрана' : 'Разметка страницы');
+    applyZoom(); applyReader(); $('wReflow').classList.toggle('on', doc.reflow); if (doc.libId) library.update(doc.libId, { reflow: !!doc.reflow }); toast(doc.reflow ? 'Режим чтения: текст по ширине экрана' : 'Разметка страницы');
   },
   table() {
     const r = +prompt('Сколько строк?', '3') || 0, c = +prompt('Сколько столбцов?', '3') || 0; if (!(r > 0 && c > 0)) return;

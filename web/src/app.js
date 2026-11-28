@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '2.6.2';
+const APP_VERSION = '2.7';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -29,6 +29,58 @@ let dirty = false;
 let activeSheet = 0;
 let sel = { r: 0, c: 0 };
 const stack = []; // для возврата в архив
+
+// ---------- общая тема программы и цвет системных полос ----------
+const UI_THEMES = {
+  blue: { name: 'Синяя', bg: '#f3f5f9', top: '#1f4fd1', card: '#ffffff' },
+  white: { name: 'Белая', bg: '#ffffff', top: '#ffffff', card: '#f5f6f8' },
+  warm: { name: 'Тёплая', bg: '#f3ead8', top: '#7a5c33', card: '#fbf6ea' },
+  gray: { name: 'Серая', bg: '#e3e5e9', top: '#3c4043', card: '#f2f3f5' },
+  dark: { name: 'Тёмная', bg: '#16181d', top: '#22252c', card: '#22252c' },
+  black: { name: 'Чёрная', bg: '#000000', top: '#000000', card: '#111111' },
+};
+const UI_KEY = 'lopro.ui';
+let UI = 'blue'; try { UI = localStorage.getItem(UI_KEY) || 'blue'; } catch (e) { /* */ }
+if (!UI_THEMES[UI]) UI = 'blue';
+function applyUi() { document.documentElement.dataset.ui = UI; syncBars(true); }
+function setUi(k) { UI = k; try { localStorage.setItem(UI_KEY, k); } catch (e) { /* */ } applyUi(); }
+function uiThemeRow(box) {
+  const d = document.createElement('div'); d.className = 'rs-row';
+  d.innerHTML = `<div class="rs-l">Тема программы</div><div class="ui-themes">${Object.entries(UI_THEMES).map(([k, t]) => `<button class="ui-theme${UI === k ? ' on' : ''}" data-u="${k}"><i style="background:${t.top}"></i><b style="background:${t.bg}"></b><span>${t.name}</span></button>`).join('')}</div>`;
+  box.appendChild(d);
+  d.querySelectorAll('.ui-theme').forEach((b) => (b.onclick = () => { setUi(b.dataset.u); d.querySelectorAll('.ui-theme').forEach((x) => x.classList.toggle('on', x === b)); }));
+}
+function uiThemeSheet() {
+  $('sheetTitle').textContent = 'Оформление программы'; const box = $('sheetItems'); box.innerHTML = '';
+  uiThemeRow(box);
+  const n = document.createElement('div'); n.className = 'cfg-note'; n.textContent = 'Цвет страниц книги меняется отдельно: «Вид» во время чтения.'; box.appendChild(n);
+  $('sheet').classList.remove('hidden');
+}
+// верхняя и нижняя системные полосы Android — того же цвета, что край экрана программы
+const SysBars = isNative ? registerPlugin('SystemBars') : null;
+let barsLast = '';
+function solidBg(el) {
+  for (; el && el.nodeType === 1; el = el.parentElement) {
+    const m = getComputedStyle(el).backgroundColor.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/);
+    if (m && (m[4] == null || +m[4] > 0.5)) return [+m[1], +m[2], +m[3]];
+  }
+  const m = getComputedStyle(document.body).backgroundColor.match(/([\d.]+),\s*([\d.]+),\s*([\d.]+)/);
+  return m ? [+m[1], +m[2], +m[3]] : [255, 255, 255];
+}
+const hex = (c) => '#' + c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+const isLight = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] > 150;
+function syncBars(force) {
+  try {
+    const w = innerWidth / 2, top = solidBg(document.elementFromPoint(w, 1)), bot = solidBg(document.elementFromPoint(w, innerHeight - 1));
+    const key = hex(top) + hex(bot); if (!force && key === barsLast) return; barsLast = key;
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content', hex(top));
+    if (SysBars) SysBars.set({ top: hex(top), bottom: hex(bot), lightTop: isLight(top), lightBottom: isLight(bot) }).catch(() => {});
+  } catch (e) { /* */ }
+}
+setInterval(() => { if (!document.hidden) syncBars(); }, 600);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) syncBars(true); });
+applyUi();
+$('themeBtn').onclick = uiThemeSheet;
 
 const EXT = {
   pdf: ['pdf', 'pdf'], docx: ['rich', 'docx'], doc: ['rich', 'doc'], epub: ['rich', 'epub'], fb2: ['rich', 'fb2'],
@@ -228,10 +280,10 @@ function sheetToRows(ws) {
 function showHome() {
   const saving = doc ? savePos() : null;
   stopAuto(); stopTts(); document.body.classList.remove('immersive'); closeToc(); $('tocBtn').classList.add('hidden'); $('openBtn').classList.add('hidden');
-  $('readbar').classList.add('hidden'); $('content').className = ''; document.body.classList.remove('rtheme', 'rdark'); document.querySelector('meta[name=theme-color]')?.setAttribute('content', '#1f4fd1');
+  $('readbar').classList.add('hidden'); $('content').className = ''; document.body.classList.remove('rtheme', 'rdark'); syncBars();
   document.documentElement.style.setProperty('--warm', 0); document.documentElement.style.setProperty('--dim', 0);
   Promise.resolve(saving).then(renderRecent);
-  $('merge').classList.add('hidden'); $('about').classList.add('hidden'); $('history').classList.add('hidden'); $('aboutBtn').classList.remove('hidden');
+  $('merge').classList.add('hidden'); $('about').classList.add('hidden'); $('history').classList.add('hidden'); $('aboutBtn').classList.remove('hidden'); $('themeBtn').classList.remove('hidden');
   doc = null; editing = false; dirty = false; stack.length = 0;
   $('viewer').classList.add('hidden'); $('home').classList.remove('hidden');
   $('backBtn').classList.add('hidden'); $('title').textContent = 'Lo Pro Документ';
@@ -240,7 +292,7 @@ function showHome() {
 let licLoaded = false;
 async function showAbout() {
   $('home').classList.add('hidden'); $('viewer').classList.add('hidden'); $('about').classList.remove('hidden');
-  $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden'); $('tocBtn').classList.add('hidden'); $('openBtn').classList.add('hidden');
+  $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden'); $('themeBtn').classList.add('hidden'); $('tocBtn').classList.add('hidden'); $('openBtn').classList.add('hidden');
   $('title').textContent = 'О программе'; $('about').scrollTop = 0;
   let ver = APP_VERSION;
   if (isNative) { try { ver = (await (await import('@capacitor/app')).App.getInfo()).version || ver; } catch (e) { /* */ } }
@@ -274,7 +326,7 @@ $('backBtn').onclick = () => {
   if (stack.length) { doc = stack.pop(); showViewer().then(() => { if (doc?.savedPos && isReadable()) restorePos(doc.savedPos); }); } else showHome();
 };
 function showViewer() {
-  $('merge').classList.add('hidden'); $('about').classList.add('hidden'); $('history').classList.add('hidden'); $('aboutBtn').classList.add('hidden');
+  $('merge').classList.add('hidden'); $('about').classList.add('hidden'); $('history').classList.add('hidden'); $('aboutBtn').classList.add('hidden'); $('themeBtn').classList.add('hidden');
   editing = false; dirty = false; zoom = 1; baseW = 0;
   $('zoombar').classList.toggle('hidden', doc.type === 'archive');
   $('home').classList.add('hidden'); $('viewer').classList.remove('hidden');
@@ -474,7 +526,7 @@ let mergeFiles = [];
 function showMerge() {
   doc = null; stack.length = 0;
   $('home').classList.add('hidden'); $('viewer').classList.add('hidden'); $('about').classList.add('hidden'); $('merge').classList.remove('hidden');
-  $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden'); $('tocBtn').classList.add('hidden'); $('openBtn').classList.add('hidden');
+  $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden'); $('themeBtn').classList.add('hidden'); $('tocBtn').classList.add('hidden'); $('openBtn').classList.add('hidden');
   $('title').textContent = 'Несколько файлов';
   renderMerge();
 }
@@ -1505,7 +1557,7 @@ function applyReader() {
   const rs = document.documentElement.style; rs.setProperty('--rbg', th.bg); rs.setProperty('--rfg', th.fg);
   document.body.classList.toggle('rtheme', on && RP.theme !== 'white');
   document.body.classList.toggle('rdark', on && ['night', 'black'].includes(RP.theme));
-  document.querySelector('meta[name=theme-color]')?.setAttribute('content', on && RP.theme !== 'white' ? th.bg : '#1f4fd1');
+  setTimeout(syncBars, 30);
   c.classList.toggle('themed', on && RP.theme !== 'white');
   c.classList.toggle('ff', on && !!RP.font); c.classList.toggle('lh', on && !!RP.lh); c.classList.toggle('just', on && RP.justify);
   document.documentElement.style.setProperty('--warm', on ? RP.warm : 0); document.documentElement.style.setProperty('--dim', on ? RP.dim : 0);
@@ -1653,7 +1705,8 @@ $('content').addEventListener('click', (e) => {
 function readerSettings() {
   const box = $('sheetItems'); $('sheetTitle').textContent = 'Оформление чтения'; box.innerHTML = '';
   const row = (label, html) => { const d = document.createElement('div'); d.className = 'rs-row'; d.innerHTML = `<div class="rs-l">${label}</div><div class="rs-c">${html}</div>`; box.appendChild(d); return d; };
-  row('Тема', Object.entries(THEMES).map(([k, t]) => `<button class="rs-theme${RP.theme === k ? ' on' : ''}" data-k="${k}" style="background:${t.bg};color:${t.fg}">${t.name}</button>`).join(''));
+  uiThemeRow(box);
+  row('Цвет страницы', Object.entries(THEMES).map(([k, t]) => `<button class="rs-theme${RP.theme === k ? ' on' : ''}" data-k="${k}" style="background:${t.bg};color:${t.fg}">${t.name}</button>`).join(''));
   row('Размер текста', `<button data-z="-1">A−</button><span class="rs-v">${Math.round(zoom * 100)}%</span><button data-z="1">A+</button>`);
   row('Шрифт', `<select data-s="font">${Object.entries(FONTS).map(([v, n]) => `<option value='${v}' ${RP.font === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`);
   row('Межстрочный', `<select data-s="lh">${[[0, 'Как в книге'], [1.3, '1,3'], [1.5, '1,5'], [1.7, '1,7'], [2, '2,0']].map(([v, n]) => `<option value="${v}" ${+RP.lh === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`);
@@ -2390,7 +2443,7 @@ async function renderHistory(all) {
 }
 function showHistory() {
   $('home').classList.add('hidden'); $('viewer').classList.add('hidden'); $('about').classList.add('hidden'); $('merge').classList.add('hidden');
-  $('history').classList.remove('hidden'); $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden'); $('tocBtn').classList.add('hidden'); $('openBtn').classList.add('hidden');
+  $('history').classList.remove('hidden'); $('backBtn').classList.remove('hidden'); $('aboutBtn').classList.add('hidden'); $('themeBtn').classList.add('hidden'); $('tocBtn').classList.add('hidden'); $('openBtn').classList.add('hidden');
   $('title').textContent = 'История'; renderHistory();
 }
 $('historyBtn').onclick = showHistory;

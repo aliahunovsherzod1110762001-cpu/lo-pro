@@ -6,7 +6,7 @@ Android-приложение для просмотра, редактирован
 
 ## 📥 Скачать APK
 
-**Последняя версия — 2.6.2:** [📥 LoPro-Dokument-2.6.2.apk](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.6.2.apk)
+**Последняя версия — 2.7:** [📥 LoPro-Dokument-2.7.apk](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.7.apk)
 
 Откройте ссылку, файл скачается; затем установите его на Android (разрешите установку из этого источника).
 
@@ -14,6 +14,7 @@ Android-приложение для просмотра, редактирован
 
 | Версия | Дата | Что нового | Скачать |
 |---|---|---|---|
+| **2.7** | 28.11.2026 | Темы оформления программы, цветные системные полосы | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.7.apk) |
 | **2.6.2** | 28.11.2026 | Чтение вслух продолжается с места остановки | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.6.2.apk) |
 | **2.6.1** | 28.11.2026 | Режим чтения и тема сохраняются при повторном открытии | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.6.1.apk) |
 | **2.6** | 28.11.2026 | Быстрое открытие больших электронных книг | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.6.apk) |

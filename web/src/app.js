@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '2.7';
+const APP_VERSION = '2.8';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -2109,7 +2109,7 @@ async function ttsBatch(fromI, fromS, max = 400) {
 // события движка (одинаковые для телефона и браузера)
 function onProgress(k) {
   const m = ttsMeta[k]; if (!m) return;
-  const moved = m.i !== ttsI; ttsI = m.i; ttsS = m.s; const ch = ttsList[ttsI]; saveTtsPos(moved);
+  const moved = m.i !== ttsI; ttsI = m.i; ttsS = m.s; const ch = ttsList[ttsI]; saveTtsPos(moved); ttsMeasure();
   if (ch?.sents && !document.hidden) { const sc = scroller(), st = sc?.scrollTop; ttsHighlight(ch, ch.sents[ttsS]); if (!RP.ttsFollow && sc && ch.off == null) sc.scrollTop = st; if (!RP.ttsHl) ttsClearHl(); }
   ttsStatus();
 }
@@ -2178,7 +2178,7 @@ async function ttsStart() { // читать с ttsI/ttsS
   await ENG.start({ items: b.items, engine: RP.ttsEngine || '', title: doc.meta?.title || doc.base, base, total, mix: !!RP.ttsMix, sleep: +RP.ttsSleep || 0 });
 }
 function ttsGo(i, s = 0) {
-  ttsI = Math.max(0, Math.min(ttsList.length - 1, i)); ttsS = s; ttsDirty = true; ttsStatus();
+  ttsI = Math.max(0, Math.min(ttsList.length - 1, i)); ttsS = s; ttsDirty = true; spdMark = null; ttsStatus();
   if (ttsOn) ttsStart().catch(fail);
   else { const ch = ttsList[ttsI]; if (ch) ttsLoad(ch).then((ss) => { if (!ttsOn) ttsHighlight(ch, ss[Math.max(0, ttsS < 0 ? ss.length - 1 : ttsS)]); }); }
 }
@@ -2188,7 +2188,7 @@ function ttsPlay() {
   if (!ttsDirty) { ttsOn = true; ttsUpdate(); ENG.resume(); return; }
   ttsStart().catch(fail);
 }
-function ttsPause() { ttsOn = false; ENG.pause(); ttsUpdate(); saveTtsPos(true); }
+function ttsPause() { ttsOn = false; spdMark = null; ENG.pause(); ttsUpdate(); saveTtsPos(true); }
 function ttsSkip(d) { if (d === 0) { ttsDirty = true; if (ttsOn) ttsGo(ttsI, ttsS); return; } ttsGo(ttsI + d, 0); }
 // открыть панель «Вслух» (без автостарта)
 function openTtsPanel() {
@@ -2209,11 +2209,72 @@ async function stopTts() { // закрыть панель полностью
 }
 function ttsBarLabel() { const r = ttsList.length && RP.ttsRateMode === 'lang' ? rateFor(docLang()) : RP; $('ttsRate').textContent = r.rate.toFixed(2); $('tpRate').value = r.rate; $('ttsPitchV').textContent = r.pitch.toFixed(2); $('tpPitch').value = r.pitch; }
 function ttsUpdate() { $('ttsPlay').textContent = ttsOn ? '⏸' : '▶'; $('ttsPlay').classList.toggle('on', ttsOn); ttsBarLabel(); $('ttsSleepBtn').textContent = RP.ttsSleep ? `🌙 ${RP.ttsSleep} мин` : '🌙 Таймер'; }
+// ---------- сколько осталось слушать: глава и вся книга ----------
+let ttsMap = null, ttsMapFor = null;
+let ttsCps = 14; try { ttsCps = +localStorage.getItem('lopro.ttscps') || 14; } catch (e) { /* */ } // символов в секунду при скорости 1.0
+let spdMark = null, cpsSaveT = 0;
+function ttsBuildMap() {
+  const n = ttsList.length, chap = new Int32Array(n); let label = 'Глава', chapters = 1;
+  if (doc.type === 'rich') {
+    const eps = doc.pages ? [...doc.pages.querySelectorAll('.epch')] : [];
+    if (eps.length > 1) {
+      const idx = new Map(eps.map((e, k) => [e, k])); let last = 0;
+      for (let i = 0; i < n; i++) { const k = idx.get(ttsList[i].el.closest('.epch')); if (k != null) last = k; chap[i] = last; }
+      chapters = eps.length;
+    } else { // Word и книги без разметки глав — по заголовкам
+      let k = -1; for (let i = 0; i < n; i++) { if (/^H[1-3]$/.test(ttsList[i].el.tagName)) k++; chap[i] = Math.max(0, k); }
+      chapters = Math.max(1, k + 1);
+    }
+  } else if (doc.type === 'txt') {
+    label = 'Часть'; const parts = doc.parts?.length > 1 ? doc.parts : null;
+    if (parts) { let k = 0; for (let i = 0; i < n; i++) { while (k < parts.length - 1 && ttsList[i].off >= parts[k].e) k++; chap[i] = k; } chapters = parts.length; }
+  } else if (doc.type === 'pdf') { label = 'Страница'; for (let i = 0; i < n; i++) chap[i] = i; chapters = n; }
+  const first = new Int32Array(chapters).fill(-1), last = new Int32Array(chapters);
+  for (let i = 0; i < n; i++) { const k = chap[i]; if (first[k] < 0) first[k] = i; last[k] = i; }
+  ttsMap = { chap, first, last, label, chapters }; ttsMapFor = ttsList;
+}
+function ttsItemLen(ch, avg) { return ch.text != null ? ch.text.length : ch.sents ? ch.sents.reduce((a, x) => a + x.t.length + 1, 0) : avg; }
+function ttsLeft() { // символы: [до конца главы, до конца книги, сделано в главе (доля), сделано в книге (доля)]
+  if (ttsMapFor !== ttsList) ttsBuildMap();
+  const n = ttsList.length; let avg = 1500;
+  if (doc.type === 'pdf') { let sum = 0, cnt = 0; for (const c of ttsList) if (c.sents) { sum += ttsItemLen(c); cnt++; } if (cnt) avg = sum / cnt; }
+  const cur = ttsList[ttsI] || {}; const inItem = cur.sents?.[Math.max(0, ttsS)]?.s || 0;
+  const k = ttsMap.chap[ttsI] || 0, a = ttsMap.first[k], b = ttsMap.last[k];
+  let book = 0, done = 0, chTot = 0, chDone = 0;
+  for (let i = 0; i < n; i++) {
+    const L = ttsItemLen(ttsList[i], avg); book += L;
+    if (i < ttsI) done += L; else if (i === ttsI) done += Math.min(inItem, L);
+    if (i >= a && i <= b) { chTot += L; if (i < ttsI) chDone += L; else if (i === ttsI) chDone += Math.min(inItem, L); }
+  }
+  return { ch: chTot - chDone, book: book - done, chFrac: chTot ? chDone / chTot : 0, bookFrac: book ? done / book : 0, k, pos: done };
+}
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec)); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h ? `${h} ч ${m} мин` : m ? `${m} мин ${s} с` : `${s} с`;
+}
+function ttsCurRate() { return (ttsList.length && RP.ttsRateMode === 'lang' ? rateFor(docLang()) : RP).rate || 1; }
+function ttsMeasure() { // скорость чтения подстраивается под реальный голос
+  try {
+    if (!ttsOn) { spdMark = null; return; }
+    const pos = ttsLeft().pos, now = performance.now();
+    if (spdMark && pos > spdMark.pos && now - spdMark.t > 300 && now - spdMark.t < 60000) {
+      const cps = (pos - spdMark.pos) / ((now - spdMark.t) / 1000) / ttsCurRate();
+      if (cps > 4 && cps < 45) { ttsCps = ttsCps * 0.92 + cps * 0.08; if (now - cpsSaveT > 15000) { cpsSaveT = now; try { localStorage.setItem('lopro.ttscps', ttsCps.toFixed(2)); } catch (e) { /* */ } } }
+    }
+    spdMark = { pos, t: now };
+  } catch (e) { spdMark = null; }
+}
 function ttsStatus() {
   if (!ttsList.length) return;
-  const ch = ttsList[ttsI] || {}; const n = ch.sents?.length;
-  const where = doc.type === 'pdf' ? `Страница ${ttsI + 1} из ${ttsList.length}` : `Абзац ${ttsI + 1} из ${ttsList.length}`;
-  $('tpStatus').textContent = `${where}${n ? ` · предложение ${Math.min(n, Math.max(1, ttsS + 1))} из ${n}` : ''} · ${Math.round((ttsI / Math.max(1, ttsList.length)) * 100)}%`;
+  let L; try { L = ttsLeft(); } catch (e) { return; }
+  const cps = ttsCps * ttsCurRate();
+  $('tpBarCh').style.width = (L.chFrac * 100).toFixed(2) + '%';
+  $('tpBarBook').style.width = (L.bookFrac * 100).toFixed(2) + '%';
+  const many = ttsMap.chapters > 1;
+  $('tpBars').classList.toggle('one', !many);
+  $('tpStatus').textContent = many
+    ? `${ttsMap.label} ${L.k + 1} из ${ttsMap.chapters} · осталось ${fmtDur(L.ch / cps)} · книга: ${fmtDur(L.book / cps)}`
+    : `Осталось: ${fmtDur(L.book / cps)}`;
 }
 $('ttsPlay').onclick = () => (ttsOn ? ttsPause() : ttsPlay());
 $('ttsStop').onclick = stopTts;

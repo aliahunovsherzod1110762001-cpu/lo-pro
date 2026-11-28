@@ -470,3 +470,12 @@ html[data-ui=dark] .rec .pct,html[data-ui=black] .rec .pct,html[data-ui=dark] .c
 /* «бумага» документа остаётся белой с тёмным текстом при любой теме программы (кроме цветных тем чтения) */
 .page,.docx,.imgview,.grid,textarea.txt,.docx-wrapper>section.docx{color:#1b1f2a}
 #content.gridwrap .grid th{background:#f3f4f6;color:#555}
+/* полосы прогресса чтения вслух: глава и вся книга */
+.tp-bars{display:flex;flex-direction:column;gap:4px;margin:2px 0 6px}
+.tp-bars i{display:block;height:4px;border-radius:2px;background:color-mix(in srgb,var(--text) 14%,transparent);overflow:hidden}
+.tp-bars b{display:block;height:100%;width:0;background:var(--blue);border-radius:2px;transition:width .4s}
+.tp-bars i+i b{background:color-mix(in srgb,var(--blue) 55%,var(--muted))}
+.tp-bars.one i:first-child{display:none}
+body.rtheme .tp-bars i{background:color-mix(in srgb,var(--rfg) 16%,transparent)}
+body.rtheme .tp-bars b{background:var(--rfg)}
+body.rtheme .tp-bars i+i b{background:color-mix(in srgb,var(--rfg) 55%,var(--rbg))}

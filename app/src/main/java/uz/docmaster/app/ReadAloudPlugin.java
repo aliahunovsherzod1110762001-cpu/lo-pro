@@ -74,11 +74,15 @@ public class ReadAloudPlugin extends Plugin {
         final List<ReadAloudService.Item> list = parse(call.getArray("items"));
         final String eng = call.getString("engine", "");
         final String title = call.getString("title", "");
+        final String author = call.getString("author", "");
+        final String artKey = call.getString("artKey", "");
+        final String art = call.getString("art", "");
         final long base = call.getLong("base", 0L), total = call.getLong("total", 0L);
         final boolean mix = Boolean.TRUE.equals(call.getBoolean("mix", false));
         final int sleep = call.getInt("sleep", 0);
         h.post(() -> withService(() -> {
-            ReadAloudService.inst.setQueue(eng, title, list, base, total, mix);
+            ReadAloudService.setArt(artKey, art);
+            ReadAloudService.inst.setQueue(eng, title, author, list, base, total, mix);
             ReadAloudService.inst.setSleep(sleep);
             call.resolve();
         }));

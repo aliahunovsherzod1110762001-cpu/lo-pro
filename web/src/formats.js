@@ -158,7 +158,17 @@ export function readEpub(buffer) {
     parts.push(`<div class="epch" id="${key}__start" style="contain-intrinsic-block-size:auto ${Math.max(300, Math.round(inner.length / 3))}px">${inner}</div>`);
   }
   html = parts.join('');
-  return { html: html || '<p></p>', title, author };
+  // обложка: из описания книги (meta cover / cover-image), иначе первая картинка
+  let cover = null;
+  try {
+    const items = [...opf.getElementsByTagNameNS('*', 'item')];
+    const cid = [...opf.getElementsByTagNameNS('*', 'meta')].find((m) => m.getAttribute('name') === 'cover')?.getAttribute('content');
+    const it = items.find((x) => /cover-image/.test(x.getAttribute('properties') || '')) || (cid && items.find((x) => x.getAttribute('id') === cid))
+      || items.find((x) => /^image\//.test(x.getAttribute('media-type') || '') && /cover/i.test((x.getAttribute('id') || '') + (x.getAttribute('href') || '')));
+    if (it && /^image\//.test(it.getAttribute('media-type') || 'image/')) cover = blobFor(resolvePath(base, decodeURIComponent(it.getAttribute('href'))));
+  } catch (e) { cover = null; }
+  if (!cover) cover = (html.match(/<img\b[^>]*?\ssrc="(blob:[^"]+)"/i) || [])[1] || null;
+  return { html: html || '<p></p>', title, author, cover };
 }
 function htmlToXhtml(html) {
   const d = document.implementation.createHTMLDocument('');
@@ -240,7 +250,9 @@ export function readFb2(buffer) {
   }).join('');
   let html = '';
   for (const body of d.getElementsByTagName('body')) { if (body.getAttribute('name') === 'notes') html += '<hr>'; html += block(body, 1); }
-  return { html: html || '<p></p>', title, author };
+  const cp = ti?.getElementsByTagName('coverpage')[0]?.getElementsByTagName('image')[0];
+  const cover = (cp && bins[href(cp)]) || Object.values(bins)[0] || null; // обложка или первая картинка
+  return { html: html || '<p></p>', title, author, cover };
 }
 export function writeFb2({ title, author = '', html }) {
   const x = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));

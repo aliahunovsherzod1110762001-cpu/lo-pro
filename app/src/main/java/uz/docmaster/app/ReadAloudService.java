@@ -50,7 +50,16 @@ public class ReadAloudService extends Service {
     private final List<Long> cum = new ArrayList<>(); // знаков до элемента (для полосы прогресса)
     private int k = 0, gen = 0;
     private boolean playing = false, pausedByFocus = false, mix = false, moreAsked = false, finished = false;
-    private String title = "", subtitle = "";
+    private String title = "", subtitle = "", author = "";
+    // обложка книги для уведомления и экрана блокировки
+    private static android.graphics.Bitmap art; private static String artKey = "";
+    static void setArt(String key, String b64) {
+        if (key == null) key = "";
+        if (b64 != null && !b64.isEmpty()) {
+            try { byte[] d = android.util.Base64.decode(b64, android.util.Base64.DEFAULT); art = android.graphics.BitmapFactory.decodeByteArray(d, 0, d.length); artKey = key; }
+            catch (Exception e) { art = null; artKey = ""; }
+        } else if (!key.equals(artKey)) { art = null; artKey = key; } // другая книга без обложки
+    }
     private long baseChars = 0, totalChars = 0;
     private final Handler h = new Handler(Looper.getMainLooper());
     private MediaSession session;
@@ -117,9 +126,9 @@ public class ReadAloudService extends Service {
     }
 
     // ---------- команды из приложения ----------
-    void setQueue(String eng, String ttl, List<Item> list, long base, long total, boolean mixAudio) {
+    void setQueue(String eng, String ttl, String auth, List<Item> list, long base, long total, boolean mixAudio) {
         gen++; h.removeCallbacksAndMessages(null);
-        title = ttl == null ? "" : ttl; baseChars = base; totalChars = total; mix = mixAudio;
+        title = ttl == null ? "" : ttl; author = auth == null ? "" : auth; baseChars = base; totalChars = total; mix = mixAudio;
         items.clear(); cum.clear(); k = 0; moreAsked = false; finished = false;
         add(list);
         String e = eng == null || eng.isEmpty() ? null : eng;
@@ -282,11 +291,13 @@ public class ReadAloudService extends Service {
     private void updateUi() {
         long pos = (baseChars + (k < cum.size() ? cum.get(k) : (cum.isEmpty() ? 0 : cum.get(cum.size() - 1)))) * msPerChar();
         long dur = Math.max(pos, totalChars * msPerChar());
-        session.setMetadata(new MediaMetadata.Builder()
+        MediaMetadata.Builder mb = new MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-            .putString(MediaMetadata.METADATA_KEY_ARTIST, subtitle)
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, author.isEmpty() ? subtitle : author)
             .putString(MediaMetadata.METADATA_KEY_ALBUM, "Lo Pro Документ")
-            .putLong(MediaMetadata.METADATA_KEY_DURATION, dur).build());
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, dur);
+        if (art != null) mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art).putBitmap(MediaMetadata.METADATA_KEY_ART, art).putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, art);
+        session.setMetadata(mb.build());
         session.setPlaybackState(new PlaybackState.Builder()
             .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_STOP)
             .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, pos, playing ? 1f : 0f).build());
@@ -305,7 +316,7 @@ public class ReadAloudService extends Service {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CH) : new Notification.Builder(this);
         b.setSmallIcon(R.drawable.ic_stat_read)
             .setContentTitle(title.isEmpty() ? "Чтение вслух" : title)
-            .setContentText(subtitle)
+            .setContentText(author.isEmpty() ? subtitle : author)
             .setContentIntent(pi)
             .setOngoing(playing)
             .setShowWhen(false)
@@ -315,6 +326,7 @@ public class ReadAloudService extends Service {
             .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_previous, "Назад", act("PREV", 2)).build())
             .addAction(new Notification.Action.Builder(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play, playing ? "Пауза" : "Читать", act("TOGGLE", 3)).build())
             .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next, "Вперёд", act("NEXT", 4)).build())
+            .setLargeIcon(art)
             .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(1, 2, 3));
         return b.build();
     }

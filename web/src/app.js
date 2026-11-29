@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '2.8';
+const APP_VERSION = '2.9';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -233,9 +233,9 @@ async function loadDoc(file) {
   } else if (kind === 'doc') {
     d.html = readDoc(buffer);
   } else if (kind === 'epub') {
-    const r = readEpub(buffer); d.html = r.html; d.meta = { title: r.title, author: r.author };
+    const r = readEpub(buffer); d.html = r.html; d.meta = { title: r.title, author: r.author, cover: r.cover };
   } else if (kind === 'fb2') {
-    const r = readFb2(buffer); d.html = r.html; d.meta = { title: r.title, author: r.author };
+    const r = readFb2(buffer); d.html = r.html; d.meta = { title: r.title, author: r.author, cover: r.cover };
   } else if (type === 'xlsx') {
     const wb = ext === 'csv' ? XLSX.read(decodeText(buffer), { type: 'string' }) : XLSX.read(buffer, { type: 'array', cellDates: true, cellFormula: true, sheetStubs: true });
     let styles = {};
@@ -1971,6 +1971,31 @@ async function speak(text) {
 }
 async function haltSpeech() { try { if (Speech) await Speech.stop(); else if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch (e) { /* */ } }
 // --- список абзацев для чтения и разбивка на предложения ---
+// обложка для уведомления и экрана блокировки (как в @Voice): обложка книги, первая картинка или первая страница PDF
+let artSent = null;
+async function ttsArt() {
+  if (doc.art !== undefined) return doc.art;
+  doc.art = null;
+  let src = doc.meta?.cover || null, canvas = null;
+  if (!src && doc.type === 'rich' && doc.pages) src = doc.pages.querySelector('img[src]')?.src || null;
+  if (!src && doc.type === 'pdf' && doc.pdf) {
+    const pg = await doc.pdf.getPage(1); const v0 = pg.getViewport({ scale: 1 }); const vp = pg.getViewport({ scale: Math.min(2, 480 / Math.max(v0.width, v0.height)) });
+    canvas = document.createElement('canvas'); canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+    const cx = canvas.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, canvas.width, canvas.height);
+    await pg.render({ canvasContext: cx, viewport: vp }).promise;
+  }
+  if (!src && !canvas) return null;
+  if (!canvas) {
+    const img = new Image(); img.decoding = 'async'; img.src = src;
+    await img.decode();
+    const k = Math.min(1, 512 / Math.max(img.naturalWidth, img.naturalHeight)); if (!img.naturalWidth) return null;
+    canvas = document.createElement('canvas'); canvas.width = Math.max(1, Math.round(img.naturalWidth * k)); canvas.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const cx = canvas.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, canvas.width, canvas.height); cx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  }
+  doc.art = canvas.toDataURL('image/jpeg', 0.85).split(',')[1] || null;
+  return doc.art;
+}
+if (window.__loproDebug) window.__loproArt = () => { if (doc) delete doc.art; return ttsArt(); };
 function ttsBuildList() {
   if (doc.type === 'rich') return readerBlocks().filter((b) => b.tagName !== 'IMG' && b.tagName !== 'TR' && b.textContent.trim()).map((el) => ({ el, text: el.textContent }));
   if (doc.type === 'txt') { const out = []; let off = 0; for (const line of doc.text.split('\n')) { if (line.trim()) out.push({ text: line, off }); off += line.length + 1; } return out; }
@@ -2175,7 +2200,10 @@ async function ttsStart() { // читать с ttsI/ttsS
   if (!b.items.length) { if (ttsNext.i < ttsList.length) { ttsI = ttsNext.i; ttsS = 0; return ttsStart(); } return toast('Нечего читать'); }
   const base = ttsChars[ttsI] || 0, total = ttsChars[ttsChars.length - 1] || 0;
   ttsDirty = false; ttsOn = true; ttsUpdate();
-  await ENG.start({ items: b.items, engine: RP.ttsEngine || '', title: doc.meta?.title || doc.base, base, total, mix: !!RP.ttsMix, sleep: +RP.ttsSleep || 0 });
+  const art = await ttsArt().catch(() => null), artKey = doc.libId || doc.base;
+  const sendArt = art && artSent !== artKey;
+  await ENG.start({ items: b.items, engine: RP.ttsEngine || '', title: doc.meta?.title || doc.base, author: doc.meta?.author || '', artKey, art: sendArt ? art : '', base, total, mix: !!RP.ttsMix, sleep: +RP.ttsSleep || 0 });
+  if (sendArt) artSent = artKey;
 }
 function ttsGo(i, s = 0) {
   ttsI = Math.max(0, Math.min(ttsList.length - 1, i)); ttsS = s; ttsDirty = true; spdMark = null; ttsStatus();

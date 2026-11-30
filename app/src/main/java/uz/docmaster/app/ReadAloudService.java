@@ -8,7 +8,13 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
 import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
+import android.view.KeyEvent;
+import androidx.core.content.ContextCompat;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
@@ -40,7 +46,7 @@ public class ReadAloudService extends Service {
     static ReadAloudService inst;
 
     static class Item {
-        String t, lang, voice; float rate = 1f, pitch = 1f; int p; long pause; int chars;
+        String t, lang, voice, sub; float rate = 1f, pitch = 1f; int p; long pause; int chars;
     }
 
     private TextToSpeech tts;
@@ -93,8 +99,26 @@ public class ReadAloudService extends Service {
             @Override public void onSkipToNext() { nextPara(); }
             @Override public void onSkipToPrevious() { prevPara(); }
             @Override public void onStop() { stopAll(); }
+            // кнопки гарнитуры и Bluetooth-наушников: один клик — пауза/продолжить, ⏭ ⏮ — абзац вперёд/назад
+            @SuppressWarnings("deprecation")
+            @Override public boolean onMediaButtonEvent(Intent i) {
+                KeyEvent e = i == null ? null : i.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                if (e == null) return super.onMediaButtonEvent(i);
+                if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+                if (e.getRepeatCount() > 0) return true;
+                switch (e.getKeyCode()) {
+                    case KeyEvent.KEYCODE_HEADSETHOOK: case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: if (playing) pause(); else resume(); return true;
+                    case KeyEvent.KEYCODE_MEDIA_PLAY: resume(); return true;
+                    case KeyEvent.KEYCODE_MEDIA_PAUSE: case KeyEvent.KEYCODE_MEDIA_STOP: pause(); return true;
+                    case KeyEvent.KEYCODE_MEDIA_NEXT: case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD: nextPara(); return true;
+                    case KeyEvent.KEYCODE_MEDIA_PREVIOUS: case KeyEvent.KEYCODE_MEDIA_REWIND: prevPara(); return true;
+                }
+                return super.onMediaButtonEvent(i);
+            }
         });
         session.setActive(true);
+        // выдернули наушники / отключилась гарнитура — ставим на паузу
+        ContextCompat.registerReceiver(this, noisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     @Override
@@ -114,6 +138,8 @@ public class ReadAloudService extends Service {
         if (tts != null) { try { tts.stop(); tts.shutdown(); } catch (Exception ignored) {} }
         abandonFocus();
         if (wl.isHeld()) wl.release();
+        try { unregisterReceiver(noisy); } catch (Exception ignored) {}
+        if (silent != null) { try { silent.stop(); } catch (Exception ignored) {} silent.release(); silent = null; }
         session.release();
         inst = null;
         super.onDestroy();
@@ -258,7 +284,7 @@ public class ReadAloudService extends Service {
         String uid = gen + "_" + k;
         b.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, uid);
         tts.speak(it.t, TextToSpeech.QUEUE_FLUSH, b, uid);
-        subtitle = it.t.length() > 120 ? it.t.substring(0, 120) + "…" : it.t;
+        subtitle = it.sub != null && !it.sub.isEmpty() ? it.sub : (it.t.length() > 120 ? it.t.substring(0, 120) + "…" : it.t); // глава, а не читаемая строка
         ReadAloudPlugin.emit("progress", String.valueOf(k));
         updateUi();
     }
@@ -285,16 +311,42 @@ public class ReadAloudService extends Service {
         else am.abandonAudioFocus(focusL);
     }
 
+    private final BroadcastReceiver noisy = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) { if (playing) h.post(() -> pause()); }
+    };
+
+    // Голос TTS играет системный движок (другое приложение), поэтому Android не считает нас «играющим»
+    // и не отдаёт нам кнопки гарнитуры. Тихая дорожка из нулей во время чтения решает это.
+    private AudioTrack silent;
+    private void silentSync() {
+        try {
+            if (playing) {
+                if (silent == null) {
+                    int sr = 8000, n = sr / 2;
+                    silent = new AudioTrack.Builder()
+                        .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                        .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(sr).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                        .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(n * 2).build();
+                    silent.write(new short[n], 0, n);
+                    silent.setLoopPoints(0, n, -1);
+                }
+                if (silent.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) silent.play();
+            } else if (silent != null && silent.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) silent.pause();
+        } catch (Exception e) { silent = null; }
+    }
+
     // ---------- уведомление и экран блокировки ----------
-    private long msPerChar() { float r = items.isEmpty() ? 1f : Math.max(0.3f, items.get(Math.min(k, items.size() - 1)).rate); return (long) (1000f / (14.5f * r)); }
+    static float cps = 14.5f; // символов в секунду при скорости 1.0 — замеряет приложение
+    private long msPerChar() { float r = items.isEmpty() ? 1f : Math.max(0.3f, items.get(Math.min(k, items.size() - 1)).rate); return (long) (1000f / (Math.max(4f, cps) * r)); }
 
     private void updateUi() {
+        silentSync();
         long pos = (baseChars + (k < cum.size() ? cum.get(k) : (cum.isEmpty() ? 0 : cum.get(cum.size() - 1)))) * msPerChar();
         long dur = Math.max(pos, totalChars * msPerChar());
         MediaMetadata.Builder mb = new MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, author.isEmpty() ? subtitle : author)
-            .putString(MediaMetadata.METADATA_KEY_ALBUM, "Lo Pro Документ")
+            .putString(MediaMetadata.METADATA_KEY_ALBUM, author.isEmpty() ? "Lo Pro Документ" : subtitle)
             .putLong(MediaMetadata.METADATA_KEY_DURATION, dur);
         if (art != null) mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art).putBitmap(MediaMetadata.METADATA_KEY_ART, art).putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, art);
         session.setMetadata(mb.build());
@@ -317,6 +369,7 @@ public class ReadAloudService extends Service {
         b.setSmallIcon(R.drawable.ic_stat_read)
             .setContentTitle(title.isEmpty() ? "Чтение вслух" : title)
             .setContentText(author.isEmpty() ? subtitle : author)
+            .setSubText(author.isEmpty() ? null : subtitle)
             .setContentIntent(pi)
             .setOngoing(playing)
             .setShowWhen(false)

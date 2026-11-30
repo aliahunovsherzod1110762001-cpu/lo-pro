@@ -479,3 +479,6 @@ html[data-ui=dark] .rec .pct,html[data-ui=black] .rec .pct,html[data-ui=dark] .c
 body.rtheme .tp-bars i{background:color-mix(in srgb,var(--rfg) 16%,transparent)}
 body.rtheme .tp-bars b{background:var(--rfg)}
 body.rtheme .tp-bars i+i b{background:color-mix(in srgb,var(--rfg) 55%,var(--rbg))}
+/* уведомления — маленькие и сверху, не закрывают нижние кнопки */
+#toast{top:calc(env(safe-area-inset-top) + 64px);bottom:auto;left:50%;right:auto;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);padding:8px 14px;border-radius:18px;font-size:13px;gap:10px;background:rgba(30,30,30,.88);box-shadow:0 2px 10px rgba(0,0,0,.2);pointer-events:auto}
+#toast button{font-size:13px}

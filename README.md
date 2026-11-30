@@ -6,7 +6,7 @@ Android-приложение для просмотра, редактирован
 
 ## 📥 Скачать APK
 
-**Последняя версия — 2.9:** [📥 LoPro-Dokument-2.9.apk](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.9.apk)
+**Последняя версия — 2.9.3:** [📥 LoPro-Dokument-2.9.3.apk](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.9.3.apk)
 
 Откройте ссылку, файл скачается; затем установите его на Android (разрешите установку из этого источника).
 
@@ -14,6 +14,7 @@ Android-приложение для просмотра, редактирован
 
 | Версия | Дата | Что нового | Скачать |
 |---|---|---|---|
+| **2.9.3** | 30.11.2026 | Управление гарнитурой, время книги в уведомлении, уведомления сверху | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.9.3.apk) |
 | **2.9** | 29.11.2026 | Обложка, название и автор книги в уведомлении чтения вслух | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.9.apk) |
 | **2.8** | 28.11.2026 | Чтение вслух: сколько осталось до конца главы и книги | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.8.apk) |
 | **2.7** | 28.11.2026 | Темы оформления программы, цветные системные полосы | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.7.apk) |

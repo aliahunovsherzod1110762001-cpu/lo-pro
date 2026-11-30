@@ -45,7 +45,7 @@ public class ReadAloudPlugin extends Plugin {
             ReadAloudService.Item it = new ReadAloudService.Item();
             it.t = o.optString("t", ""); it.lang = o.optString("lang", ""); it.voice = o.optString("voice", "");
             it.rate = (float) o.optDouble("rate", 1); it.pitch = (float) o.optDouble("pitch", 1);
-            it.p = o.optInt("p", 0); it.pause = o.optLong("pause", 0); it.chars = o.optInt("c", it.t.length());
+            it.p = o.optInt("p", 0); it.pause = o.optLong("pause", 0); it.chars = o.optInt("c", it.t.length()); it.sub = o.optString("sub", "");
             out.add(it);
         }
         return out;
@@ -82,6 +82,7 @@ public class ReadAloudPlugin extends Plugin {
         final int sleep = call.getInt("sleep", 0);
         h.post(() -> withService(() -> {
             ReadAloudService.setArt(artKey, art);
+            Double cv = call.getDouble("cps", 14.5); ReadAloudService.cps = cv == null ? 14.5f : cv.floatValue();
             ReadAloudService.inst.setQueue(eng, title, author, list, base, total, mix);
             ReadAloudService.inst.setSleep(sleep);
             call.resolve();

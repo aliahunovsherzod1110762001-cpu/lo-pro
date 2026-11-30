@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '2.9';
+const APP_VERSION = '2.9.3';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -60,8 +60,14 @@ function uiThemeSheet() {
 const SysBars = isNative ? registerPlugin('SystemBars') : null;
 let barsLast = '';
 function solidBg(el) {
+  // мелкие элементы и всё, что прокручивается на главном экране, в истории и «О программе»
+  // (кнопки, плитки, ярлыки форматов), полосы не перекрашивают — там берётся цвет фона экрана
+  const minW = innerWidth * 0.9;
   for (; el && el.nodeType === 1; el = el.parentElement) {
-    const m = getComputedStyle(el).backgroundColor.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/);
+    if (el.getBoundingClientRect().width < minW) continue;
+    if (el.closest('#home, #about, #history, #merge') && el.tagName !== 'MAIN') continue;
+    const cs = getComputedStyle(el);
+    const m = cs.backgroundColor.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/);
     if (m && (m[4] == null || +m[4] > 0.5)) return [+m[1], +m[2], +m[3]];
   }
   const m = getComputedStyle(document.body).backgroundColor.match(/([\d.]+),\s*([\d.]+),\s*([\d.]+)/);
@@ -72,7 +78,7 @@ const isLight = (c) => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] > 150;
 function syncBars(force) {
   try {
     const w = innerWidth / 2, top = solidBg(document.elementFromPoint(w, 1)), bot = solidBg(document.elementFromPoint(w, innerHeight - 1));
-    const key = hex(top) + hex(bot); if (!force && key === barsLast) return; barsLast = key;
+    const key = hex(top) + hex(bot); if (!force && key === barsLast) return; barsLast = key; if (window.__loproDebug) window.__lastBars = key;
     document.querySelector('meta[name=theme-color]')?.setAttribute('content', hex(top));
     if (SysBars) SysBars.set({ top: hex(top), bottom: hex(bot), lightTop: isLight(top), lightBottom: isLight(bot) }).catch(() => {});
   } catch (e) { /* */ }
@@ -98,7 +104,7 @@ function toast(msg, action) {
   const s = document.createElement('span'); s.textContent = msg; t.appendChild(s);
   if (action) { const b = document.createElement('button'); b.textContent = action.label; b.onclick = () => { t.classList.add('hidden'); action.fn(); }; t.appendChild(b); }
   t.classList.remove('hidden'); clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add('hidden'), action ? 7000 : 3500);
+  toastTimer = setTimeout(() => t.classList.add('hidden'), action ? 7000 : 2500);
 }
 function sheetMenu(title, items) {
   $('sheetTitle').textContent = title;
@@ -216,7 +222,7 @@ async function openFile(file, opts = {}) {
   d.ready = false; doc = d; busy(false); sel = { r: 0, c: 0 };
   try {
     await showViewer(); tl('viewer');
-    if (d.savedPos && doc === d && isReadable()) { restorePos(d.savedPos); updateProgress(); if ((d.savedPos.frac || 0) > 0.01) toast('Продолжаю с места, где вы остановились'); }
+    if (d.savedPos && doc === d && isReadable()) { restorePos(d.savedPos); updateProgress(); if ((d.savedPos.frac || 0) > 0.01) toast('↩ С места, где вы остановились'); }
   } finally { d.ready = true; }
 }
 // Читает файл в объект документа (без показа на экране)
@@ -2112,6 +2118,8 @@ function spokenText(ch, sent) {
 const isHeading = (ch) => !!ch && ((ch.el && (/^H[1-6]$/.test(ch.el.tagName) || /docx_heading|docx_title/.test(ch.el.className))) || (ch.off != null && /^\s*(глава|chapter|часть|part|пролог|эпилог)(?=[\s.:\d]|$)/i.test(ch.text)));
 async function ttsBatch(fromI, fromS, max = 400) {
   const items = [], meta = []; let i = fromI, s = fromS, pages = 0;
+  try { if (ttsMapFor !== ttsList) ttsBuildMap(); } catch (e) { /* */ }
+  const sub = (n) => { const m = ttsMap; if (!m || m.chapters < 2) return 'Lo Pro Документ'; return `${m.label} ${m.chap[n] + 1} из ${m.chapters}`; };
   while (i < ttsList.length && items.length < max) {
     const ch = ttsList[i]; const sents = await ttsLoad(ch); if (ch.page) pages++;
     if (s < 0) s = Math.max(0, sents.length - 1);
@@ -2122,7 +2130,7 @@ async function ttsBatch(fromI, fromS, max = 400) {
       const last = j === sents.length - 1;
       const pause = last ? (isHeading(ttsList[i + 1]) || isHeading(ch) ? +RP.pChap || +RP.pPara : +RP.pPara) : +RP.pSent;
       const rs = RP.repSentOn ? Math.max(1, Math.min(20, +RP.repSent || 1)) : 1;
-      for (let r = 0; r < rs; r++) para.push({ it: { t, lang, voice: RP.ttsVoices[lang] || '', rate, pitch, p: i, pause: r < rs - 1 ? Math.max(400, +RP.pSent) : pause, c: sents[j].t.length }, m: { i, s: j } });
+      for (let r = 0; r < rs; r++) para.push({ it: { t, lang, voice: RP.ttsVoices[lang] || '', rate, pitch, p: i, pause: r < rs - 1 ? Math.max(400, +RP.pSent) : pause, c: sents[j].t.length, sub: sub(i) }, m: { i, s: j } });
     }
     const rp = RP.repParaOn ? Math.max(1, Math.min(20, +RP.repPara || 1)) : 1;
     for (let r = 0; r < rp; r++) for (const x of para) { items.push({ ...x.it }); meta.push(x.m); }
@@ -2198,11 +2206,12 @@ if (RA) {
 async function ttsStart() { // читать с ttsI/ttsS
   const b = await ttsBatch(ttsI, ttsS); ttsMeta = b.meta; ttsNext = b.next;
   if (!b.items.length) { if (ttsNext.i < ttsList.length) { ttsI = ttsNext.i; ttsS = 0; return ttsStart(); } return toast('Нечего читать'); }
-  const base = ttsChars[ttsI] || 0, total = ttsChars[ttsChars.length - 1] || 0;
+  let base = ttsChars[ttsI] || 0, total = ttsChars[ttsChars.length - 1] || 0;
+  try { const L = ttsLeft(); base = Math.round(L.pos); total = Math.round(L.pos + L.book); } catch (e) { /* */ } // как в панели «Вслух»
   ttsDirty = false; ttsOn = true; ttsUpdate();
   const art = await ttsArt().catch(() => null), artKey = doc.libId || doc.base;
   const sendArt = art && artSent !== artKey;
-  await ENG.start({ items: b.items, engine: RP.ttsEngine || '', title: doc.meta?.title || doc.base, author: doc.meta?.author || '', artKey, art: sendArt ? art : '', base, total, mix: !!RP.ttsMix, sleep: +RP.ttsSleep || 0 });
+  await ENG.start({ items: b.items, engine: RP.ttsEngine || '', title: doc.meta?.title || doc.base, author: doc.meta?.author || '', cps: ttsCps, artKey, art: sendArt ? art : '', base, total, mix: !!RP.ttsMix, sleep: +RP.ttsSleep || 0 });
   if (sendArt) artSent = artKey;
 }
 function ttsGo(i, s = 0) {

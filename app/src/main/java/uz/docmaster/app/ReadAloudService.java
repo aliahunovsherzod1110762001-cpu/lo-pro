@@ -231,6 +231,8 @@ public class ReadAloudService extends Service {
     }
 
     int index() { return k; }
+
+    int count() { return items.size(); }
     boolean isPlaying() { return playing; }
 
     // ---------- синтез ----------

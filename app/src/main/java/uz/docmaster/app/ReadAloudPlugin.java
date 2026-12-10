@@ -105,7 +105,7 @@ public class ReadAloudPlugin extends Plugin {
     public void status(PluginCall call) {
         JSObject r = new JSObject();
         ReadAloudService s = ReadAloudService.inst;
-        r.put("active", s != null); r.put("playing", s != null && s.isPlaying()); r.put("k", s != null ? s.index() : 0);
+        r.put("active", s != null); r.put("playing", s != null && s.isPlaying()); r.put("k", s != null ? s.index() : 0); r.put("n", s != null ? s.count() : 0);
         call.resolve(r);
     }
 }

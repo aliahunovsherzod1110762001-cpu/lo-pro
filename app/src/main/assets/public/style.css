@@ -482,3 +482,18 @@ body.rtheme .tp-bars i+i b{background:color-mix(in srgb,var(--rfg) 55%,var(--rbg
 /* уведомления — маленькие и сверху, не закрывают нижние кнопки */
 #toast{top:calc(env(safe-area-inset-top) + 64px);bottom:auto;left:50%;right:auto;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);padding:8px 14px;border-radius:18px;font-size:13px;gap:10px;background:rgba(30,30,30,.88);box-shadow:0 2px 10px rgba(0,0,0,.2);pointer-events:auto}
 #toast button{font-size:13px}
+/* TXT: прозрачная копия текста поверх поля — для подсветки читаемого предложения */
+#content{position:relative}
+.txtmirror{position:absolute;overflow:hidden;color:transparent;pointer-events:none;box-sizing:border-box;border:0;margin:0;background:transparent;z-index:1;user-select:none;-webkit-user-select:none}
+.txtmirror::highlight(tts){background-color:rgba(255,193,7,.4);color:transparent}
+/* кнопка «к месту чтения» */
+#ttsJump{position:absolute;left:50%;transform:translateX(-50%);top:-50px;z-index:60;border:0;border-radius:20px;padding:8px 16px;font-size:14px;background:var(--blue);color:#fff;box-shadow:0 2px 10px rgba(0,0,0,.25)}
+body:not(.ttsmode) #ttsJump{display:none}
+body.rtheme #ttsJump{background:var(--rfg);color:var(--rbg)}
+#ttsFree.on{background:var(--blue);color:#fff}
+body.rtheme #ttsFree.on{background:var(--rfg);color:var(--rbg)}
+/* просмотр картинки на весь экран */
+#imgView{position:fixed;inset:0;z-index:200;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none}
+#imgView img{max-width:100%;max-height:100%;object-fit:contain;transform-origin:center center;will-change:transform;user-select:none;-webkit-user-drag:none}
+#imgView .iv-bar{position:absolute;top:calc(env(safe-area-inset-top) + 10px);right:10px;display:flex;gap:8px}
+#imgView .iv-bar button{width:44px;height:44px;border-radius:22px;border:0;background:rgba(255,255,255,.18);color:#fff;font-size:20px}

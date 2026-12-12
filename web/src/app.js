@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '3.0';
+const APP_VERSION = '3.1';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -489,6 +489,14 @@ function applyZoom() {
     }, 250);
   }
 }
+// во время чтения вслух (и без панелей) кнопок масштаба не видно — коротко показываем новый масштаб
+let zoomFlashT = 0;
+function zoomFlash() {
+  const zb = $('zoombar'); if (zb && zb.offsetParent && !document.body.classList.contains('ttsmode')) return;
+  let f = $('zoomFlash'); if (!f) { f = document.createElement('div'); f.id = 'zoomFlash'; $('viewer').appendChild(f); }
+  f.textContent = Math.round(zoom * 100) + '%'; f.classList.add('on');
+  clearTimeout(zoomFlashT); zoomFlashT = setTimeout(() => f.classList.remove('on'), 800);
+}
 function setZoom(z, anchor) {
   const c = $('content');
   const old = zoom; z = Math.min(ZMAX, Math.max(ZMIN, Math.round(z * 100) / 100));
@@ -498,6 +506,8 @@ function setZoom(z, anchor) {
   const ax = anchor ? anchor.x - rect.left : 0, ay = anchor ? anchor.y - rect.top : 0;
   const fx = (c.scrollLeft + ax) / old, fy = (c.scrollTop + ay) / old;
   zoom = z; applyZoom();
+  zoomFlash();
+  if (ttsPanel && ttsZoom != null && Math.abs(old - ttsZoom) < 0.005 && Math.abs(z - ttsZoom) >= 0.005) toast('Масштаб изменён — можно смотреть другие места, чтение не будет перекидывать. 🎯 — вернуться');
   if (doc && (doc.type === 'txt' || doc.reflow)) { RP.zoom = z; saveRP(); }
   c.scrollLeft = fx * z - ax; c.scrollTop = fy * z - ay;
 }
@@ -1032,12 +1042,13 @@ function wFind(from) {
   const texts = []; for (const a of doc.pages.querySelectorAll('section.docx > article')) { const tw = document.createTreeWalker(a, NodeFilter.SHOW_TEXT); let n; while ((n = tw.nextNode())) texts.push(n); }
   const s = getSelection(); let startNode = null, startOff = 0;
   if (from !== 'start' && s.rangeCount && doc.pages.contains(s.focusNode)) { const r = s.getRangeAt(0); startNode = r.endContainer; startOff = r.endOffset; }
+  else if (from !== 'start' && wRange && doc.pages.contains(wRange.endContainer)) { startNode = wRange.endContainer; startOff = wRange.endOffset; } // в режиме чтения выделение не показывается — помним сами
   let begin = startNode ? texts.indexOf(startNode) : 0; if (begin < 0) begin = 0;
   const lq = q.toLowerCase();
   for (let pass = 0; pass < 2; pass++) {
     for (let i = pass ? 0 : begin; i < texts.length; i++) {
       const t = texts[i].textContent.toLowerCase(); const k = t.indexOf(lq, i === begin && !pass && startNode ? startOff : 0);
-      if (k >= 0) { const r = document.createRange(); r.setStart(texts[i], k); r.setEnd(texts[i], k + q.length); s.removeAllRanges(); s.addRange(r); wRange = r.cloneRange(); texts[i].parentElement.scrollIntoView({ block: 'center' }); return true; }
+      if (k >= 0) { const r = document.createRange(); r.setStart(texts[i], k); r.setEnd(texts[i], k + q.length); s.removeAllRanges(); s.addRange(r); wRange = r.cloneRange(); if (hlOK) CSS.highlights.set('find', new Highlight(r.cloneRange())); texts[i].parentElement.scrollIntoView({ block: 'center' }); return true; }
     }
   }
   toast('Не найдено: ' + q); return false;
@@ -1055,7 +1066,7 @@ $('replAll').onclick = () => {
   for (const a of doc.pages.querySelectorAll('section.docx > article')) { const tw = document.createTreeWalker(a, NodeFilter.SHOW_TEXT); let t; while ((t = tw.nextNode())) { const v = t.textContent; const nv = v.replace(re, () => { n++; return rep; }); if (nv !== v) t.textContent = nv; } }
   if (n) wChanged(); toast(n ? `Заменено: ${n}` : 'Не найдено: ' + q);
 };
-$('findClose').onclick = () => $('findbar').classList.add('hidden');
+$('findClose').onclick = () => { $('findbar').classList.add('hidden'); if (hlOK) CSS.highlights.delete('find'); };
 // строка состояния
 let wsTimer;
 function updateWordStatus() {
@@ -1545,8 +1556,9 @@ const THEMES = {
 };
 const FONTS = { '': 'Как в книге', 'Georgia, "Times New Roman", serif': 'С засечками', 'Roboto, Arial, sans-serif': 'Без засечек', '"Courier New", monospace': 'Моноширинный' };
 const RP_KEY = 'lopro.reader';
-let RP = { theme: 'book', font: '', lh: 0, margin: 18, justify: true, warm: 0, dim: 0, zoom: 1, speed: 40, rate: 1, pitch: 1.05 };
+let RP = { theme: 'book', font: '', lh: 0, margin: 9, justify: true, warm: 0, dim: 0, zoom: 1, speed: 40, rate: 1, pitch: 1.05 };
 try { Object.assign(RP, JSON.parse(localStorage.getItem(RP_KEY) || '{}')); } catch (e) { /* */ }
+if (!RP.mar2) { RP.mar2 = 1; let had = null; try { had = JSON.parse(localStorage.getItem(RP_KEY) || '{}').margin; } catch (e) { /* */ } if (had != null) RP.margin = Math.max(4, Math.round(had / 2)); try { localStorage.setItem(RP_KEY, JSON.stringify(RP)); } catch (e) { /* */ } } // поля по бокам вдвое уже — текст шире
 const saveRP = () => { try { localStorage.setItem(RP_KEY, JSON.stringify(RP)); } catch (e) { /* */ } };
 
 const isReadable = () => doc && ['rich', 'txt', 'pdf'].includes(doc.type);
@@ -1656,7 +1668,7 @@ function ttsResumeAt(screenI) {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && doc) savePos();
   if (!document.hidden && doc && ttsPanel) saveTtsPos(true);
-  if (!document.hidden && ttsPanel) ttsSyncNative().then(() => { ttsUpdate(); ttsStatus(); const ch = ttsList[ttsI]; if (ch?.sents) ttsHighlight(ch, ch.sents[ttsS], ttsOn); }); // вернулись — показать, где читается
+  if (!document.hidden && ttsPanel) { ttsHlHold = Date.now() + 250; ttsSyncNative().then(() => { ttsUpdate(); ttsStatus(); ttsHlHold = 0; ttsHlSoon(ttsOn && ttsCanFollow()); }); } // вернулись — один раз показать, где читается (накопившиеся события не дёргают экран)
 });
 function updateProgress() {
   if (!doc || !isReadable()) return;
@@ -1698,21 +1710,135 @@ $('content').addEventListener('click', (e) => {
   else { e.preventDefault(); e.stopPropagation(); }
 }, true);
 $('content').addEventListener('click', (e) => {
-  if (doc && ttsPanel) return; // в режиме «Вслух» касания не листают — двойное касание выбирает место
-  if (!doc || !isBookMode() || e.target.closest('a,button,input,select,textarea:not([readonly])')) return;
+  if (!doc || e.target.closest('a,button,input,select,textarea:not([readonly])')) return;
+  if (Date.now() - lpFired < 800 || SEL) return; // это было долгое нажатие (выделение)
   if (getSelection().toString()) return;
-  if (Date.now() - ivOpenedAt < 600) return; // второе касание, открывшее картинку
-  if (imgAt(e)) { const ev = { clientX: e.clientX, target: e.target }; clearTimeout(tapImgT); tapImgT = setTimeout(() => pageTap(ev), 330); return; } // ждём: вдруг это двойное касание картинки
+  // картинка (в книге/документе или на странице PDF) — открываем одним касанием
+  const im = !editing && imgAt(e);
+  if (im) { e.preventDefault(); openImage(im); return; }
+  if (doc.type === 'pdf' && !editing) { const pg = e.target.closest?.('.pdfpages .page'); if (pg) { pdfImageAt(pg, e.clientX, e.clientY).then((hit) => { if (hit) openPdfImage(hit); else if (!ttsPanel) pageTap(e); }).catch(() => { if (!ttsPanel) pageTap(e); }); return; } }
+  if (ttsPanel) return; // в режиме «Вслух» касания не листают — двойное касание выбирает место
+  if (!isBookMode()) return;
   pageTap(e);
 });
-let tapImgT = 0, ivOpenedAt = 0;
+let lastMidTap = 0;
+let ivOpenedAt = 0;
 function pageTap(e) {
   const sc = scroller(), r = $('content').getBoundingClientRect(), x = (e.clientX - r.left) / r.width;
   const atEnd = sc.scrollTop >= sc.scrollHeight - sc.clientHeight - 2, atTop = sc.scrollTop <= 1;
   if (x < 0.28) { if (atTop && doc.parts && doc.part > 0) showPart(doc.part - 1, 'end'); else sc.scrollBy({ top: -(sc.clientHeight - 48), behavior: 'smooth' }); }
   else if (x > 0.72) { if (atEnd && doc.parts && doc.part < doc.parts.length - 1) showPart(doc.part + 1, 'top'); else sc.scrollBy({ top: sc.clientHeight - 48, behavior: 'smooth' }); }
-  else document.body.classList.toggle('immersive');
+  else { // середина экрана: двойное касание — убрать/вернуть панели (одно касание ничего не делает)
+    const now = Date.now();
+    if (now - lastMidTap < 400) { lastMidTap = 0; document.body.classList.toggle('immersive'); }
+    else lastMidTap = now;
+  }
 }
+
+// ---------- долгое нажатие: выделить предложение (строку) и скопировать ----------
+function textRange(el, s0, e0) { // Range по смещениям внутри текста элемента
+  const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let n, pos = 0, started = false; const r = document.createRange();
+  while ((n = tw.nextNode())) {
+    const len = n.textContent.length;
+    if (!started && s0 < pos + len) { r.setStart(n, Math.max(0, s0 - pos)); started = true; }
+    if (started && e0 <= pos + len) { r.setEnd(n, Math.max(0, e0 - pos)); return r; }
+    pos += len;
+  }
+  if (started) { r.setEndAfter(el.lastChild || el); return r; }
+  return null;
+}
+async function copyText(t) {
+  t = (t || '').replace(/​/g, '').trim(); if (!t) return;
+  let ok = false;
+  try { await navigator.clipboard.writeText(t); ok = true; } catch (e) { /* */ }
+  if (!ok) { const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0'; document.body.appendChild(ta); ta.select(); try { ok = document.execCommand('copy'); } catch (e) { /* */ } ta.remove(); }
+  toast(ok ? '📋 Скопировано' : 'Не удалось скопировать');
+}
+let SEL = null; // { text, para, i, s, kind }
+function selClear() {
+  SEL = null; if (hlOK) CSS.highlights.delete('sel');
+  document.querySelectorAll('.sel-pdfhl').forEach((x) => x.remove());
+  $('selBar')?.classList.add('hidden');
+}
+function selShow(rect, sel) {
+  SEL = sel;
+  let b = $('selBar');
+  if (!b) {
+    b = document.createElement('div'); b.id = 'selBar'; b.className = 'hidden';
+    b.innerHTML = '<button data-a="copy">📋 Копировать</button><button data-a="para">¶ Весь абзац</button><button data-a="read">▶ Читать отсюда</button><button data-a="x">✕</button>';
+    b.addEventListener('pointerdown', (e) => e.stopPropagation(), true);
+    b.addEventListener('click', (e) => {
+      e.stopPropagation(); const a = e.target.closest('button')?.dataset.a; if (!a || !SEL) return;
+      if (a === 'copy') { copyText(SEL.text); selClear(); }
+      else if (a === 'para') { copyText(SEL.para); selClear(); }
+      else if (a === 'read') { const q = SEL; selClear(); if (!ttsPanel) openTtsPanel(); setTimeout(() => { const i = ttsList.findIndex((c) => (q.el && c.el === q.el) || (q.off != null && c.off != null && q.off >= c.off && q.off <= c.off + c.text.length) || (q.page && c.page === q.page)); if (i >= 0) { const sents = splitSentences(ttsList[i].text || ''); const off = q.off != null && ttsList[i].off != null ? q.off - ttsList[i].off : q.s || 0; ttsGo(i, Math.max(0, sents.findIndex((z) => z.e > off))); ttsPlay(); } }, 60); }
+      else selClear();
+    });
+    $('viewer').appendChild(b);
+  }
+  b.querySelector('[data-a="para"]').classList.toggle('hidden', !sel.para || sel.para === sel.text);
+  b.classList.remove('hidden');
+  const vb = $('viewer').getBoundingClientRect(), bh = b.offsetHeight || 44;
+  let top = rect.top - vb.top - bh - 10; if (top < 60) top = rect.bottom - vb.top + 10;
+  b.style.top = Math.max(8, Math.min(vb.height - bh - 8, top)) + 'px';
+}
+async function longPressAt(x, y) {
+  selClear();
+  if (doc.type === 'rich') {
+    const r = document.caretRangeFromPoint?.(x, y); const node = r?.startContainer; const el = (node?.nodeType === 1 ? node : node?.parentElement)?.closest?.(RB);
+    if (!el || !doc.pages?.contains(el) || el.tagName === 'IMG') return false;
+    const pre = document.createRange(); pre.setStart(el, 0); pre.setEnd(r.startContainer, r.startOffset); const off = pre.toString().length;
+    const text = el.textContent; const ss = splitSentences(text); const q = ss.find((z) => z.e > off) || ss[ss.length - 1]; if (!q) return false;
+    const rg = textRange(el, q.s, q.e); if (!rg) return false;
+    if (hlOK) CSS.highlights.set('sel', new Highlight(rg));
+    selShow(rg.getBoundingClientRect(), { text: q.t, para: text.trim(), el, s: q.s });
+    return true;
+  }
+  if (doc.type === 'txt') {
+    const ta = scroller(); const m = txtMirror(); if (!m || !m.firstChild) return false;
+    m.style.pointerEvents = 'auto'; const r = document.caretRangeFromPoint?.(x, y); m.style.pointerEvents = '';
+    if (!r || r.startContainer !== m.firstChild) return false;
+    const val = ta.value, off = r.startOffset;
+    const ps = val.lastIndexOf('\n', off - 1) + 1; let pe = val.indexOf('\n', off); if (pe < 0) pe = val.length;
+    const para = val.slice(ps, pe); const ss = splitSentences(para); const q = ss.find((z) => z.e > off - ps) || ss[ss.length - 1]; if (!q) return false;
+    const rg = document.createRange(); rg.setStart(m.firstChild, ps + q.s); rg.setEnd(m.firstChild, ps + q.e);
+    if (hlOK) CSS.highlights.set('sel', new Highlight(rg));
+    const base = doc.parts ? doc.parts[doc.part].s : 0;
+    selShow(rg.getBoundingClientRect(), { text: q.t, para: para.trim(), off: base + ps + q.s });
+    return true;
+  }
+  if (doc.type === 'pdf') {
+    const pg = document.elementFromPoint(x, y)?.closest?.('.pdfpages .page'); if (!pg) return false;
+    const n = [...$('content').querySelectorAll('.pdfpages .page')].indexOf(pg) + 1;
+    const page = await doc.pdf.getPage(n); const vp = page.getViewport({ scale: 1 }); const tc = await page.getTextContent();
+    const b = pg.getBoundingClientRect(); const fx = (x - b.left) / b.width * vp.width, fy = (y - b.top) / b.height * vp.height;
+    const its = tc.items.filter((it) => it.str && it.str.trim()).map((it) => { const t = pdfjsLib.Util.transform(vp.transform, it.transform); const h = Math.hypot(t[2], t[3]) || 10; return { s: it.str, x: t[4], y: t[5] - h, w: it.width * vp.scale, h }; });
+    let best = null, bd = 1e9;
+    for (const it of its) { const dy = fy < it.y ? it.y - fy : fy > it.y + it.h ? fy - it.y - it.h : 0; const dx = fx < it.x ? it.x - fx : fx > it.x + it.w ? fx - it.x - it.w : 0; const d = dy * 3 + dx; if (d < bd) { bd = d; best = it; } }
+    if (!best || bd > 40) return false;
+    const line = its.filter((it) => Math.abs((it.y + it.h / 2) - (best.y + best.h / 2)) < best.h * 0.6).sort((a, c) => a.x - c.x);
+    const text = line.map((it) => it.s).join(' ').replace(/\s+/g, ' ').trim();
+    const x0 = Math.min(...line.map((i) => i.x)), x1 = Math.max(...line.map((i) => i.x + i.w)), y0 = Math.min(...line.map((i) => i.y)), y1 = Math.max(...line.map((i) => i.y + i.h));
+    const d = document.createElement('div'); d.className = 'sel-pdfhl'; Object.assign(d.style, { left: x0 / vp.width * 100 + '%', top: y0 / vp.height * 100 + '%', width: (x1 - x0) / vp.width * 100 + '%', height: (y1 - y0) / vp.height * 100 + '%' }); pg.appendChild(d);
+    selShow(d.getBoundingClientRect(), { text, para: '', page: n });
+    return true;
+  }
+  return false;
+}
+let lpT = 0, lpAt = null, lpFired = 0;
+$('content').addEventListener('pointerdown', (e) => {
+  clearTimeout(lpT); lpAt = null;
+  if (!doc || editing || e.button > 0 || !isBookMode() || (e.pointerType === 'mouse' && !e.isPrimary)) return;
+  if (e.target.closest('button,input,select,a,img,.partnav')) return;
+  if (SEL && !e.target.closest('#selBar')) { selClear(); lpFired = Date.now(); return; } // касание мимо — просто убрать выделение
+  lpAt = { x: e.clientX, y: e.clientY, st: scroller()?.scrollTop };
+  lpT = setTimeout(() => { if (!lpAt) return; const p = lpAt; lpAt = null; longPressAt(p.x, p.y).then((ok) => { if (ok) { lpFired = Date.now(); navigator.vibrate?.(15); } }).catch(() => {}); }, 550);
+}, true);
+$('content').addEventListener('pointermove', (e) => { if (lpAt && Math.hypot(e.clientX - lpAt.x, e.clientY - lpAt.y) > 10) { clearTimeout(lpT); lpAt = null; } }, true);
+['pointerup', 'pointercancel'].forEach((ev) => $('content').addEventListener(ev, () => { clearTimeout(lpT); lpAt = null; }, true));
+$('content').addEventListener('scroll', () => { clearTimeout(lpT); lpAt = null; }, true);
+// в режиме чтения долгое нажатие — наше выделение, системное меню не нужно
+$('content').addEventListener('contextmenu', (e) => { if (doc && isBookMode() && !editing) e.preventDefault(); }, true);
 
 // ---------- оформление ----------
 function readerSettings() {
@@ -1723,7 +1849,7 @@ function readerSettings() {
   row('Размер текста', `<button data-z="-1">A−</button><span class="rs-v">${Math.round(zoom * 100)}%</span><button data-z="1">A+</button>`);
   row('Шрифт', `<select data-s="font">${Object.entries(FONTS).map(([v, n]) => `<option value='${v}' ${RP.font === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`);
   row('Межстрочный', `<select data-s="lh">${[[0, 'Как в книге'], [1.3, '1,3'], [1.5, '1,5'], [1.7, '1,7'], [2, '2,0']].map(([v, n]) => `<option value="${v}" ${+RP.lh === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`);
-  row('Поля', `<input type="range" min="4" max="60" value="${RP.margin}" data-r="margin">`);
+  row('Поля', `<input type="range" min="0" max="60" value="${RP.margin}" data-r="margin">`);
   row('По ширине', `<label class="rs-sw"><input type="checkbox" data-c="justify" ${RP.justify ? 'checked' : ''}> выравнивать текст</label>`);
   row('Тёплый свет', `<input type="range" min="0" max="0.45" step="0.01" value="${RP.warm}" data-r="warm"><small>меньше синего, легче глазам</small>`);
   row('Затемнение', `<input type="range" min="0" max="0.7" step="0.01" value="${RP.dim}" data-r="dim">`);
@@ -2036,9 +2162,10 @@ function ttsStartIndex() { // первый абзац на экране
 // подсветка читаемого предложения
 const hlOK = typeof Highlight !== 'undefined' && CSS.highlights;
 // следовать ли за читаемой строкой: не мешаем, если человек сам листает, уменьшил масштаб или включил «Листать свободно»
-let userScrollT = 0;
-['touchmove', 'wheel'].forEach((ev) => $('content').addEventListener(ev, () => { userScrollT = Date.now(); }, { passive: true, capture: true }));
-function ttsCanFollow() { return RP.ttsFollow !== false && !(isBookMode() && zoom < 0.999) && Date.now() - userScrollT > 4000; }
+// масштаб, при котором начали слушать, — «свой»: на нём текст всегда идёт за чтением.
+// Изменили масштаб (щипком или −/+) — можно смотреть другие места, чтение не перекидывает назад.
+let ttsZoom = null;
+function ttsCanFollow() { return RP.ttsFollow !== false && (ttsZoom == null || Math.abs(zoom - ttsZoom) < 0.005); }
 // прокрутка к месту: в больших книгах главы рисуются по мере прокрутки, поэтому проверяем ещё раз и докручиваем
 function ttsScrollTo(getRect) {
   const sc = scroller(); if (!sc) return; let tries = 0;
@@ -2047,8 +2174,9 @@ function ttsScrollTo(getRect) {
     const cb = sc.getBoundingClientRect();
     if (rb.top >= cb.top + 40 && rb.bottom <= cb.bottom - 40) return;
     const far = Math.abs(rb.top - cb.top) > cb.height * 1.5;
+    // далеко — прыгаем сразу и докручиваем в следующих кадрах (незаметно, без «моргания»); близко — плавно
     sc.scrollBy({ top: rb.top - cb.top - cb.height / 3, behavior: far || tries ? 'auto' : 'smooth' });
-    if (tries++ < 3) setTimeout(step, far ? 150 : 450);
+    if (tries++ < 4) { if (far || tries > 1) requestAnimationFrame(() => requestAnimationFrame(step)); else setTimeout(step, 450); }
   };
   step();
 }
@@ -2199,8 +2327,19 @@ async function ttsBatch(fromI, fromS, max = 400) {
 function onProgress(k) {
   const m = ttsMeta[k]; if (!m) return;
   const moved = m.i !== ttsI; ttsI = m.i; ttsS = m.s; const ch = ttsList[ttsI]; saveTtsPos(moved); ttsMeasure();
-  if (ch?.sents && !document.hidden) { ttsHighlight(ch, ch.sents[ttsS]); if (!RP.ttsHl) ttsClearHl(); }
+  if (ch?.sents && !document.hidden) ttsHlSoon();
   ttsStatus();
+}
+let ttsHlReq = 0, ttsHlHold = 0, ttsHlForce = false;
+function ttsHlSoon(force) {
+  if (force) ttsHlForce = true;
+  if (ttsHlReq) return;
+  ttsHlReq = requestAnimationFrame(() => {
+    ttsHlReq = 0;
+    if (Date.now() < ttsHlHold) { ttsHlReq = 0; setTimeout(() => ttsHlSoon(), ttsHlHold - Date.now() + 5); return; }
+    const ch = ttsList[ttsI]; const f = ttsHlForce; ttsHlForce = false;
+    if (ch?.sents && ttsPanel) { ttsHighlight(ch, ch.sents[ttsS], f); if (!RP.ttsHl) ttsClearHl(); }
+  });
 }
 async function onNeedMore() {
   if (ttsBuilding || !ttsNext || ttsNext.i >= ttsList.length) return;
@@ -2273,7 +2412,7 @@ async function ttsStart() { // читать с ttsI/ttsS
 function ttsGo(i, s = 0) {
   ttsI = Math.max(0, Math.min(ttsList.length - 1, i)); ttsS = s; ttsDirty = true; spdMark = null; ttsStatus();
   if (ttsOn) ttsStart().catch(fail);
-  else { const ch = ttsList[ttsI]; if (ch) ttsLoad(ch).then((ss) => { if (!ttsOn) ttsHighlight(ch, ss[Math.max(0, ttsS < 0 ? ss.length - 1 : ttsS)], RP.ttsFollow !== false); }); }
+  else { const ch = ttsList[ttsI]; if (ch) ttsLoad(ch).then((ss) => { if (!ttsOn) ttsHighlight(ch, ss[Math.max(0, ttsS < 0 ? ss.length - 1 : ttsS)], ttsCanFollow()); }); }
 }
 async function ttsSyncNative() { // где сейчас фоновая служба (она могла закрыться, пока программа была свёрнута)
   if (!RA) return;
@@ -2301,7 +2440,7 @@ function openTtsPanel() {
   ttsI = ttsStartIndex(); ttsS = 0; const rs = ttsResumeAt(ttsI); if (rs) { ttsI = rs.i; ttsS = rs.s; } ttsPanel = true; ttsDirty = true;
   document.body.classList.add('ttsmode'); $('ttspanel').classList.remove('hidden');
   ttsUpdate(); ttsStatus();
-  const ch = ttsList[ttsI]; ttsLoad(ch).then((ss) => { if (ttsS >= ss.length) ttsS = 0; userScrollT = 0; ttsHighlight(ch, ss[ttsS], true); ttsStatus(); });
+  const ch = ttsList[ttsI]; ttsZoom = zoom; ttsLoad(ch).then((ss) => { if (ttsS >= ss.length) ttsS = 0; ttsHighlight(ch, ss[ttsS], true); ttsStatus(); });
   if (rs) toast('Продолжаю чтение вслух с места, где вы остановились');
 }
 async function stopTts() { // закрыть панель полностью
@@ -2390,7 +2529,7 @@ $('ttsPlay').onclick = () => (ttsOn ? ttsPause() : ttsPlay());
 // «Листать свободно»: читать дальше, а текст не прокручивать
 function ttsFreeUi() { $('ttsFree').classList.toggle('on', RP.ttsFollow === false); $('ttsFree').textContent = RP.ttsFollow === false ? '📖 Листаю свободно ✓' : '📖 Листать свободно'; }
 $('ttsFree').onclick = () => { RP.ttsFollow = RP.ttsFollow === false; saveRP(); ttsFreeUi(); toast(RP.ttsFollow ? 'Текст снова идёт за чтением' : 'Можно листать — текст не будет перескакивать'); if (RP.ttsFollow) $('ttsJump').click(); };
-$('ttsJump').onclick = () => { userScrollT = 0; const ch = ttsList[ttsI]; if (ch) ttsLoad(ch).then((ss) => ttsHighlight(ch, ss[Math.max(0, ttsS)], true)); };
+$('ttsJump').onclick = () => { ttsZoom = zoom; const ch = ttsList[ttsI]; if (ch) ttsLoad(ch).then((ss) => ttsHighlight(ch, ss[Math.max(0, ttsS)], true)); };
 ttsFreeUi();
 $('ttsStop').onclick = stopTts;
 $('ttsPrev').onclick = () => ttsGo(ttsS > 0 ? ttsI : ttsI - 1, 0);
@@ -2452,21 +2591,58 @@ async function ttsPickAt(e) {
 let tapA = null, tapI = null;
 // картинка: двойное касание открывает её на весь экран (в любой книге, и при чтении вслух тоже)
 function imgAt(e) { const t = e.target; return t?.tagName === 'IMG' && t.closest('#content') && !t.closest('.pdfpages') ? t : null; }
-$('content').addEventListener('pointerup', (e) => {
-  if (!doc || e.button > 0) return;
-  const im = imgAt(e); if (!im) { tapI = null; return; }
-  const now = Date.now();
-  if (tapI && tapI.el === im && now - tapI.t < 450 && Math.abs(e.clientX - tapI.x) < 45 && Math.abs(e.clientY - tapI.y) < 45) { tapI = null; tapA = null; e.preventDefault(); e.stopImmediatePropagation(); openImage(im); }
-  else tapI = { el: im, t: now, x: e.clientX, y: e.clientY };
-}, true);
 // просмотр картинки: щипок — увеличить, палец — двигать, двойное касание — 2× / обратно
 const IV = { k: 1, x: 0, y: 0, pts: new Map(), start: null, tap: 0 };
 function ivApply() { $('imgView').querySelector('img').style.transform = `translate(${IV.x}px, ${IV.y}px) scale(${IV.k})`; }
 function openImage(im) {
   const v = $('imgView'), img = v.querySelector('img');
-  clearTimeout(tapImgT); ivOpenedAt = Date.now();
+  ivOpenedAt = Date.now();
   img.src = im.currentSrc || im.src; IV.k = 1; IV.x = 0; IV.y = 0; IV.pts.clear(); ivApply();
   v.classList.remove('hidden'); setTimeout(() => syncBars(true), 30);
+}
+async function pdfImageRects(n) {
+  doc.pdfImgs = doc.pdfImgs || {};
+  if (!doc.pdfImgs[n]) doc.pdfImgs[n] = (async () => {
+    const page = await doc.pdf.getPage(n); const vp = page.getViewport({ scale: 1 });
+    const ops = await page.getOperatorList(); const O = pdfjsLib.OPS, U = pdfjsLib.Util;
+    let m = [1, 0, 0, 1, 0, 0]; const st = [], out = [];
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const f = ops.fnArray[i], a = ops.argsArray[i];
+      if (f === O.save) st.push(m.slice());
+      else if (f === O.restore) m = st.pop() || [1, 0, 0, 1, 0, 0];
+      else if (f === O.transform) m = U.transform(m, a);
+      else if (f === O.paintFormXObjectBegin && a?.[0]) { st.push(m.slice()); m = U.transform(m, a[0]); }
+      else if (f === O.paintFormXObjectEnd) m = st.pop() || m;
+      else if (f === O.paintImageXObject || f === O.paintInlineImageXObject || f === O.paintImageMaskXObject || f === O.paintJpegXObject || f === O.paintImageXObjectRepeat) {
+        const pts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => U.applyTransform(U.applyTransform([x, y], m), vp.transform));
+        const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+        const r = { x: Math.min(...xs) / vp.width, y: Math.min(...ys) / vp.height, w: (Math.max(...xs) - Math.min(...xs)) / vp.width, h: (Math.max(...ys) - Math.min(...ys)) / vp.height };
+        if (r.w > 0.06 && r.h > 0.04) out.push(r); // мелкие значки и линии не считаем
+      }
+    }
+    return { rects: out, full: out.some((r) => r.w > 0.9 && r.h > 0.9) };
+  })();
+  return doc.pdfImgs[n];
+}
+async function pdfImageAt(pg, x, y) {
+  const pages = [...$('content').querySelectorAll('.pdfpages .page')]; const n = pages.indexOf(pg) + 1; if (!n) return null;
+  const b = pg.getBoundingClientRect(); const fx = (x - b.left) / b.width, fy = (y - b.top) / b.height;
+  const { rects, full } = await pdfImageRects(n);
+  if (full) return null; // скан — вся страница картинка: обычное листание (увеличить можно щипком)
+  const r = rects.filter((q) => fx >= q.x && fx <= q.x + q.w && fy >= q.y && fy <= q.y + q.h).sort((a, c) => a.w * a.h - c.w * c.h)[0];
+  return r ? { n, r } : null;
+}
+async function openPdfImage({ n, r }) {
+  busy(true, 'Открываю картинку…');
+  try {
+    const page = await doc.pdf.getPage(n); const v1 = page.getViewport({ scale: 1 });
+    const k = Math.min(4, 2200 / Math.max(r.w * v1.width, r.h * v1.height, 1)); const vp = page.getViewport({ scale: Math.max(1.5, k) });
+    const cv = document.createElement('canvas'); cv.width = Math.ceil(r.w * vp.width); cv.height = Math.ceil(r.h * vp.height);
+    const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); cx.translate(-r.x * vp.width, -r.y * vp.height);
+    await page.render({ canvasContext: cx, viewport: vp }).promise;
+    const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
+    openImage({ src: URL.createObjectURL(blob) });
+  } finally { busy(false); }
 }
 function closeImage() { $('imgView').classList.add('hidden'); $('imgView').querySelector('img').removeAttribute('src'); setTimeout(() => syncBars(true), 30); }
 $('ivClose').onclick = closeImage;
@@ -2508,6 +2684,7 @@ $('ivSave').onclick = async () => {
 $('content').addEventListener('pointerup', (e) => {
   if (!doc || !ttsPanel || e.button > 0) return;
   if (e.target.closest('button,input,select,a') || imgAt(e)) return;
+  if (Date.now() - lpFired < 800 || SEL) { tapA = null; return; }
   const now = Date.now();
   if (tapA && now - tapA.t < 450 && Math.abs(e.clientX - tapA.x) < 45 && Math.abs(e.clientY - tapA.y) < 45 && Math.abs(scroller().scrollTop - tapA.st) < 10) { tapA = null; e.preventDefault(); ttsPickAt(e); }
   else tapA = { t: now, x: e.clientX, y: e.clientY, st: scroller().scrollTop };

@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '3.1';
+const APP_VERSION = '3.1.2';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -248,7 +248,7 @@ async function loadDoc(file) {
     if (/^xls[xm]$/.test(ext)) { try { styles = readXlsxStyles(buffer); } catch (e) { console.warn('styles', e); } }
     d.sheets = wb.SheetNames.map((n) => ({ name: n, rows: sheetToRows(wb.Sheets[n]), st: styles[n]?.st || [], colW: styles[n]?.colW || [], rowH: styles[n]?.rowH || [], merges: wb.Sheets[n]['!merges'] || [] }));
   } else if (type === 'txt') {
-    d.text = decodeText(buffer);
+    d.text = decodeText(buffer).replace(/\r\n?/g, '\n'); // Windows-переводы строк: поле ввода всё равно хранит \n — иначе смещения (подсветка, место чтения) уезжают
   } else if (type === 'pdf') {
     d.pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buffer.slice(0)) }).promise;
   } else if (type === 'image') {
@@ -1582,6 +1582,7 @@ function applyReader() {
   document.documentElement.style.setProperty('--warm', on ? RP.warm : 0); document.documentElement.style.setProperty('--dim', on ? RP.dim : 0);
   $('readbar').classList.toggle('hidden', !(doc && isReadable() && !editing));
   if (!on) document.body.classList.remove('immersive');
+  requestAnimationFrame(txtShow);
 }
 
 // ---------- позиция ----------
@@ -1610,6 +1611,7 @@ function showPart(k, where = 'top') {
   if (where === 'top') ta.scrollTop = 0; else if (where === 'end') ta.scrollTop = ta.scrollHeight;
   const nav = $('content').querySelector('.partnav');
   if (nav) { nav.querySelector('span').textContent = `Часть ${k + 1} из ${doc.parts.length}`; nav.querySelector('[data-d="-1"]').disabled = k === 0; nav.querySelector('[data-d="1"]').disabled = k === doc.parts.length - 1; }
+  txtShow();
   trackPos();
 }
 function txtPart(off) { return Math.max(0, doc.parts.findIndex((p) => off < p.e || p.e === doc.text.length)); }
@@ -2167,11 +2169,13 @@ const hlOK = typeof Highlight !== 'undefined' && CSS.highlights;
 let ttsZoom = null;
 function ttsCanFollow() { return RP.ttsFollow !== false && (ttsZoom == null || Math.abs(zoom - ttsZoom) < 0.005); }
 // прокрутка к месту: в больших книгах главы рисуются по мере прокрутки, поэтому проверяем ещё раз и докручиваем
+let ttsNoMove = 0; // после касания «читать отсюда» строка уже на экране — не двигаем текст
 function ttsScrollTo(getRect) {
   const sc = scroller(); if (!sc) return; let tries = 0;
   const step = () => {
     const rb = getRect(); if (!rb || (!rb.width && !rb.height)) return;
     const cb = sc.getBoundingClientRect();
+    if (Date.now() < ttsNoMove && rb.bottom > cb.top && rb.top < cb.bottom) return;
     if (rb.top >= cb.top + 40 && rb.bottom <= cb.bottom - 40) return;
     const far = Math.abs(rb.top - cb.top) > cb.height * 1.5;
     // далеко — прыгаем сразу и докручиваем в следующих кадрах (незаметно, без «моргания»); близко — плавно
@@ -2186,18 +2190,28 @@ function ttsJumpBtn(rect) { // кнопка «к месту чтения», ко
   if (rect && ttsPanel) { const cb = scroller()?.getBoundingClientRect(); off = !!cb && (rect.bottom < cb.top || rect.top > cb.bottom); }
   b.classList.toggle('hidden', !off);
 }
+// В режиме чтения TXT виден текст прозрачной копии (а поле ввода под ней только прокручивается):
+// так подсветка, выделение и «читать отсюда» всегда совпадают с тем, что на экране
+function txtShow() {
+  const c = $('content'); const on = doc?.type === 'txt' && !editing && !!c.querySelector('textarea.txt');
+  if (on) { const m = txtMirror(); c.classList.toggle('txtshow', !!m); } else c.classList.remove('txtshow');
+}
+addEventListener('resize', () => requestAnimationFrame(txtShow));
 // TXT показывается в поле ввода — поверх него кладём прозрачную копию текста и подсвечиваем в ней
 function txtMirror() {
   const ta = scroller(); if (!ta || ta.tagName !== 'TEXTAREA') return null;
   let m = $('content').querySelector('.txtmirror');
   const cs = getComputedStyle(ta);
-  const key = [ta.dataset.part, ta.value.length, ta.clientWidth, cs.fontSize, cs.lineHeight, cs.fontFamily, cs.paddingLeft, cs.textAlign].join('|');
+  const key = [ta.dataset.part, ta.value.length, ta.clientWidth, cs.fontSize, cs.lineHeight, cs.fontFamily, cs.paddingLeft, cs.paddingRight, cs.paddingBottom, cs.textAlign, cs.letterSpacing, cs.wordSpacing, cs.fontWeight, cs.color].join('|');
   if (!m) { m = document.createElement('div'); m.className = 'txtmirror'; m.setAttribute('aria-hidden', 'true'); $('content').appendChild(m); ta.addEventListener('scroll', () => { const mm = $('content').querySelector('.txtmirror'); if (mm) mm.scrollTop = ta.scrollTop; }, { passive: true }); }
   if (m.dataset.key !== key) {
-    for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'wordSpacing', 'textAlign', 'textIndent', 'tabSize', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'whiteSpace', 'overflowWrap', 'wordBreak']) m.style[k] = cs[k];
-    m.textContent = ta.value; m.dataset.key = key;
+    for (const k of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontStretch', 'fontVariant', 'fontKerning', 'fontFeatureSettings', 'fontVariantLigatures', 'textRendering', 'lineHeight', 'letterSpacing', 'wordSpacing', 'textAlign', 'textAlignLast', 'textJustify', 'textIndent', 'textTransform', 'tabSize', 'hyphens', 'webkitHyphens', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'whiteSpace', 'overflowWrap', 'wordBreak', 'lineBreak']) { try { m.style[k] = cs[k]; } catch (e) { /* */ } }
+    m.textContent = ta.value; m.dataset.key = key; m.style.color = cs.color;
+    m.style.paddingBottom = (parseFloat(cs.paddingBottom) || 0) + 80 + 'px'; // запас, чтобы в самом конце прокрутка не упиралась раньше поля
   }
-  Object.assign(m.style, { top: ta.offsetTop + ta.clientTop + 'px', left: ta.offsetLeft + ta.clientLeft + 'px', width: ta.clientWidth + 'px', height: ta.clientHeight + 'px' });
+  // позиция по реальным координатам на экране (offsetTop считается от другого родителя и на телефоне давал сдвиг вниз-вправо)
+  const tr = ta.getBoundingClientRect(), op = m.offsetParent || document.body, orc = op.getBoundingClientRect();
+  Object.assign(m.style, { top: tr.top - orc.top + op.scrollTop - op.clientTop + ta.clientTop + 'px', left: tr.left - orc.left + op.scrollLeft - op.clientLeft + ta.clientLeft + 'px', width: ta.clientWidth + 'px', height: ta.clientHeight + 'px' });
   m.scrollTop = ta.scrollTop;
   return m;
 }
@@ -2231,7 +2245,7 @@ function ttsHighlight(ch, sent, force) {
       r.setStart(m.firstChild, Math.min(len, Math.max(0, g - p.s))); r.setEnd(m.firstChild, Math.min(len, Math.max(0, ge - p.s)));
       if (hlOK) CSS.highlights.set('tts', new Highlight(r));
       const rb = r.getBoundingClientRect(), mb = m.getBoundingClientRect(), ta = scroller();
-      if (follow && (rb.top < mb.top + 30 || rb.bottom > mb.bottom - 30)) { ta.scrollTop += rb.top - mb.top - ta.clientHeight / 3; m.scrollTop = ta.scrollTop; }
+      if (follow && Date.now() < ttsNoMove && rb.bottom > mb.top && rb.top < mb.bottom) { /* уже видно */ } else if (follow && (rb.top < mb.top + 30 || rb.bottom > mb.bottom - 30)) { ta.scrollTop += rb.top - mb.top - ta.clientHeight / 3; m.scrollTop = ta.scrollTop; }
       ttsJumpBtn(r.getBoundingClientRect());
     } catch (e) { if (follow) txtScrollTo(g, 'third'); }
   } else if (ch.page) {
@@ -2567,8 +2581,12 @@ async function ttsPickAt(e) {
     const r = document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null;
     if (r && ch.el.contains(r.startContainer)) { const pre = document.createRange(); pre.setStart(ch.el, 0); pre.setEnd(r.startContainer, r.startOffset); const off = pre.toString().length; s = Math.max(0, splitSentences(ch.text).findIndex((q) => q.e > off)); }
   } else if (doc.type === 'txt') {
-    await new Promise((r) => setTimeout(r, 60)); // курсор в тексте ставится после касания
-    const pos = (doc.parts ? doc.parts[doc.part].s : 0) + (scroller().selectionStart || 0); i = ttsList.findIndex((c) => c.off + c.text.length >= pos);
+    const ta = scroller(), keep = ta.scrollTop; let local = null;
+    const m = txtMirror(); // место под пальцем — по прозрачной копии текста, без курсора (курсор заставлял телефон прокручивать к центру)
+    if (m) { m.style.pointerEvents = 'auto'; const r = document.caretRangeFromPoint?.(x, y); m.style.pointerEvents = ''; if (r && m.contains(r.startContainer)) local = r.startOffset; }
+    if (local == null) { await new Promise((r) => setTimeout(r, 60)); local = ta.selectionStart || 0; }
+    ta.blur(); ta.scrollTop = keep; ttsNoMove = Date.now() + 1500;
+    const pos = (doc.parts ? doc.parts[doc.part].s : 0) + local; i = ttsList.findIndex((c) => c.off + c.text.length >= pos);
     if (i >= 0) { const off = pos - ttsList[i].off; s = Math.max(0, splitSentences(ttsList[i].text).findIndex((q) => q.e > off)); }
   } else if (doc.type === 'pdf') {
     const pages = [...$('content').querySelectorAll('.pdfpages .page')];
@@ -2690,6 +2708,8 @@ $('content').addEventListener('pointerup', (e) => {
   else tapA = { t: now, x: e.clientX, y: e.clientY, st: scroller().scrollTop };
 }, true);
 $('content').addEventListener('dblclick', (e) => { if (ttsPanel) e.preventDefault(); }, true);
+// при чтении вслух касание TXT не ставит курсор в поле (иначе телефон сам прокручивает текст к курсору)
+$('content').addEventListener('pointerdown', (e) => { if (ttsPanel && e.target.tagName === 'TEXTAREA' && e.target.readOnly) e.preventDefault(); }, true);
 
 // окно «Голос и чтение вслух» — как в @Voice Aloud Reader
 let ttsCfgLang = null, ttsCfgTab = 'voice';

@@ -30,6 +30,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(FileBrowserPlugin.class);
         registerPlugin(SystemBarsPlugin.class);
         super.onCreate(savedInstanceState);
+        handleIncoming(getIntent()); // открыли программу сразу с файлом
     }
 
     @Override

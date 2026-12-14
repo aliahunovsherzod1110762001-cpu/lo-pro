@@ -30,6 +30,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+        </activity>
+
+        <!-- файлы из других приложений: сразу передаём в основное окно (без второй копии в «Недавних») -->
+        <activity
+            android:name=".OpenFileActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:exported="true">
             <!-- «Открыть с помощью DocMaster» -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

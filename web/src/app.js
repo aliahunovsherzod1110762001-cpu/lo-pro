@@ -18,7 +18,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs';
 
 const $ = (id) => document.getElementById(id);
 const isNative = Capacitor.isNativePlatform();
-const APP_VERSION = '3.1.2';
+const APP_VERSION = '3.1.3';
 
 // ---------- состояние ----------
 // doc: {name, base, kind, type, buffer, html, text, sheets, pdf, url, entries, meta}
@@ -438,12 +438,40 @@ async function render() {
     }
     applyZoom(); applyReader();
     if (doc.savedPos) restorePos(doc.savedPos);
-    const first = Math.max(0, getPos()?.page || 0);
-    const order = pages.map((p, i) => i).sort((a, b) => (a < first ? first - a + 0.5 : a - first) - (b < first ? first - b + 0.5 : b - first));
-    (async () => { for (const i of order) { if (!doc || doc.pdf !== pdf) return; await renderPdfPage(pages[i].page, pages[i].cv, width, zoom); } })();
+    doc.pdfPages = pages; doc.pdfWidth = width; pdfKick();
   }
   applyZoom(); applyReader(); updateProgress();
 }
+// Страницы PDF рисуются только рядом с экраном (по мере листания), далёкие — освобождаются.
+// Раньше рисовалась вся книга подряд: долго, много памяти, и картинка по касанию ждала в очереди.
+let pdfRun = false, pdfPause = 0;
+function pdfKick() {
+  if (pdfRun || !doc?.pdfPages) return; pdfRun = true;
+  (async () => {
+    try {
+      const pdf = doc.pdf;
+      for (;;) {
+        if (!doc || doc.pdf !== pdf || !doc.pdfPages) return;
+        if (Date.now() < pdfPause) { await new Promise((r) => setTimeout(r, 120)); continue; }
+        const sc = $('content'), cb = sc.getBoundingClientRect(), H = cb.height || innerHeight, mid = cb.top + H / 2;
+        const need = Math.min(4, Math.max(1, zoom) * (window.devicePixelRatio || 1));
+        let best = null, bd = Infinity;
+        for (const p of doc.pdfPages) {
+          const r = p.cv.getBoundingClientRect(); const d = r.bottom < mid ? mid - r.bottom : r.top > mid ? r.top - mid : 0;
+          if (d > H * 6 && p.cv.width > 2) { p.cv.width = 1; p.cv.height = 1; p.cv.dataset.res = 0; continue; } // далеко — освобождаем память
+          if (d > H * 2.5) continue; // нарисуем, когда долистают ближе
+          if (Math.abs((+p.cv.dataset.res || 0) - need) < 0.05) continue;
+          if (d < bd) { bd = d; best = p; }
+        }
+        if (!best) return;
+        await renderPdfPage(best.page, best.cv, doc.pdfWidth, zoom);
+        pdfImageRects(+best.cv.dataset.page).catch(() => {}); // заранее знаем, где картинки — касание открывает сразу
+      }
+    } finally { pdfRun = false; }
+  })();
+}
+let pdfScrollT = 0;
+$('content').addEventListener('scroll', () => { if (doc?.type !== 'pdf') return; clearTimeout(pdfScrollT); pdfScrollT = setTimeout(pdfKick, 80); }, { passive: true });
 async function renderPdfPage(page, cv, cssWidth, z) {
   const vp1 = page.getViewport({ scale: 1 });
   const res = Math.min(4, Math.max(1, z) * (window.devicePixelRatio || 1));
@@ -477,15 +505,7 @@ function applyZoom() {
   if (doc.type === 'pdf') {
     clearTimeout(pdfTimer);
     pdfTimer = setTimeout(async () => { // перерисовка в высоком качестве после масштабирования
-      const pdf = doc?.pdf; if (!pdf) return;
-      const need = Math.min(4, Math.max(1, zoom) * (window.devicePixelRatio || 1));
-      for (const cv of document.querySelectorAll('.pdfpages canvas')) {
-        if (doc?.pdf !== pdf) return;
-        if (Math.abs((+cv.dataset.res || 0) - need) < 0.05) continue;
-        const r = cv.getBoundingClientRect();
-        if (r.bottom < -2000 || r.top > innerHeight + 2000) { cv.dataset.res = 0; continue; } // далёкие страницы — позже
-        await renderPdfPage(await pdf.getPage(+cv.dataset.page), cv, +cv.dataset.css, zoom);
-      }
+      pdfKick();
     }, 250);
   }
 }
@@ -2650,19 +2670,35 @@ async function pdfImageAt(pg, x, y) {
   const r = rects.filter((q) => fx >= q.x && fx <= q.x + q.w && fy >= q.y && fy <= q.y + q.h).sort((a, c) => a.w * a.h - c.w * c.h)[0];
   return r ? { n, r } : null;
 }
+let pdfImgSeq = 0;
 async function openPdfImage({ n, r }) {
-  busy(true, 'Открываю картинку…');
+  const seq = ++pdfImgSeq; pdfPause = Date.now() + 4000; // фоновые страницы ждут — картинка важнее
+  const cvPage = doc.pdfPages?.[n - 1]?.cv;
+  // 1) сразу — вырезаем из уже нарисованной страницы (без ожидания)
+  if (cvPage && cvPage.width > 2) {
+    const W = cvPage.width, H = cvPage.height, c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(r.w * W)); c.height = Math.max(1, Math.round(r.h * H));
+    c.getContext('2d').drawImage(cvPage, r.x * W, r.y * H, r.w * W, r.h * H, 0, 0, c.width, c.height);
+    openImage({ src: c.toDataURL('image/jpeg', 0.9) });
+  } else busy(true, 'Открываю картинку…');
+  // 2) потом — чёткая версия для увеличения (если страница была нарисована мельче)
   try {
     const page = await doc.pdf.getPage(n); const v1 = page.getViewport({ scale: 1 });
-    const k = Math.min(4, 2200 / Math.max(r.w * v1.width, r.h * v1.height, 1)); const vp = page.getViewport({ scale: Math.max(1.5, k) });
+    const k = Math.min(3, 1800 / Math.max(r.w * v1.width, r.h * v1.height, 1)); const vp = page.getViewport({ scale: Math.max(1.5, k) });
+    if (cvPage && cvPage.width > 2 && cvPage.width >= vp.width * 0.9) return; // и так достаточно чётко
     const cv = document.createElement('canvas'); cv.width = Math.ceil(r.w * vp.width); cv.height = Math.ceil(r.h * vp.height);
     const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); cx.translate(-r.x * vp.width, -r.y * vp.height);
     await page.render({ canvasContext: cx, viewport: vp }).promise;
-    const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
-    openImage({ src: URL.createObjectURL(blob) });
-  } finally { busy(false); }
+    if (seq !== pdfImgSeq) return;
+    const blob = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.92));
+    const img = $('imgView').querySelector('img');
+    if (seq !== pdfImgSeq || (cvPage && cvPage.width > 2 && $('imgView').classList.contains('hidden'))) return; // уже закрыли
+    const u = URL.createObjectURL(blob);
+    if (cvPage && cvPage.width > 2) { const pre = new Image(); pre.onload = () => { if (seq === pdfImgSeq && !$('imgView').classList.contains('hidden')) img.src = u; }; pre.src = u; } // тихо заменяем на чёткую
+    else openImage({ src: u });
+  } finally { busy(false); pdfPause = 0; pdfKick(); }
 }
-function closeImage() { $('imgView').classList.add('hidden'); $('imgView').querySelector('img').removeAttribute('src'); setTimeout(() => syncBars(true), 30); }
+function closeImage() { pdfImgSeq++; $('imgView').classList.add('hidden'); $('imgView').querySelector('img').removeAttribute('src'); setTimeout(() => syncBars(true), 30); }
 $('ivClose').onclick = closeImage;
 $('ivSave').onclick = async () => {
   try { const src = $('imgView').querySelector('img').src; const blob = await (await fetch(src)).blob(); const ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace('svg+xml', 'svg'); await saveBlob(blob, `${(doc?.base || 'картинка')} - картинка.${ext}`); } catch (e) { fail(e); }

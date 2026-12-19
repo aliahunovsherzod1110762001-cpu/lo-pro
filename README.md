@@ -6,7 +6,7 @@ Android-приложение для просмотра, редактирован
 
 ## 📥 Скачать APK
 
-**Последняя версия — 3.1.2:** [📥 LoPro-Dokument-3.1.2.apk](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-3.1.2.apk)
+**Последняя версия — 3.1.3:** [📥 LoPro-Dokument-3.1.3.apk](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-3.1.3.apk)
 
 Откройте ссылку, файл скачается; затем установите его на Android (разрешите установку из этого источника).
 
@@ -14,7 +14,8 @@ Android-приложение для просмотра, редактирован
 
 | Версия | Дата | Что нового | Скачать |
 |---|---|---|---|
-| **3.1.2** | 14.12.2026 | Подсветка в TXT точно по тексту, «Открыть с помощью» без второго окна | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-3.1.2.apk) |
+| **3.1.3** | 19.12.2026 | Картинки в PDF открываются сразу, большие PDF быстрее | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-3.1.3.apk) |
+| 3.1.2 | 14.12.2026 | Подсветка в TXT точно по тексту, «Открыть с помощью» без второго окна | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-3.1.2.apk) |
 | 3.1 | 13.12.2026 | Картинки в PDF, копирование строки, поля уже, без моргания | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-3.1.apk) |
 | **3.0** | 10.12.2026 | Подсветка в TXT, «Листать свободно», просмотр картинок | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-3.0.apk) |
 | **2.9.3** | 30.11.2026 | Управление гарнитурой, время книги в уведомлении, уведомления сверху | [APK](https://github.com/aliahunovsherzod1110762001-cpu/lo-pro/raw/main/apk/LoPro-Dokument-2.9.3.apk) |
